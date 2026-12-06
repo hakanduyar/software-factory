@@ -81,7 +81,7 @@ function resolveFromPathOnce(name: string): string {
   // that cannot interpolate is simply better than one that merely happens not
   // to. `which` takes the name as an argument, so nothing is ever parsed.
   const result = spawnSync("/usr/bin/which", [name], { encoding: "utf8" });
-  const resolved = result.stdout.trim().split("\n")[0] ?? "";
+  const resolved = (result.stdout ?? "").trim().split("\n")[0] ?? "";
   if (result.status !== 0 || resolved.length === 0) {
     throw new ValidationError(
       `the ${name} CLI could not be located; configure an absolute executable path explicitly`,
@@ -100,11 +100,31 @@ function requireAbsolute(executable: string, label: string): string {
   return executable;
 }
 
+/** Resolve PATH once at construction, deferring only the failure until selected. */
+function captureExecutable(name: string, explicit: string | undefined): () => string {
+  if (explicit !== undefined) {
+    const validated = requireAbsolute(explicit, name);
+    return () => validated;
+  }
+  try {
+    const resolved = requireAbsolute(resolveFromPathOnce(name), name);
+    return () => resolved;
+  } catch (error) {
+    const failure = error instanceof ValidationError
+      ? error
+      : new ValidationError(`the ${name} CLI could not be located; configure an absolute executable path explicitly`);
+    return () => { throw failure; };
+  }
+}
+
 export function createCliResourceProbe(deps: CliResourceProbeDeps): ResourceProbe {
   const policy = deps.environmentPolicy ?? DEFAULT_WORKER_ENVIRONMENT_POLICY;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const claudeExecutable = requireAbsolute(deps.claudeExecutable ?? resolveFromPathOnce("claude"), "claude");
-  const codexExecutable = requireAbsolute(deps.codexExecutable ?? resolveFromPathOnce("codex"), "codex");
+  // Explicit paths are validated, and omitted CLIs resolved from PATH, once at
+  // construction. A resolution failure is captured and only thrown if that
+  // provider is selected.
+  const claudePath = captureExecutable("claude", deps.claudeExecutable);
+  const codexPath = captureExecutable("codex", deps.codexExecutable);
 
   const codexTransport = deps.codexStatusTransport ?? createNativeCodexAccountStatusTransport();
 
@@ -149,13 +169,13 @@ export function createCliResourceProbe(deps: CliResourceProbeDeps): ResourceProb
       }
 
       if (provider === "claude-code") {
-        const result = await run(claudeExecutable, ["auth", "status"]);
+        const result = await run(claudePath(), ["auth", "status"]);
         return requireCleanExit(result, "claude auth status") ?? interpretClaudeAuthStatus(result.stdout);
       }
 
       if (provider === "codex-cli") {
         const result = await codexTransport.run({
-          executable: codexExecutable,
+          executable: codexPath(),
           cwd: deps.cwd,
           env: buildEnv(policy),
           timeoutMs,
