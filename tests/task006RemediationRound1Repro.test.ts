@@ -265,10 +265,25 @@ describe("TASK-006 F-4: probe output from a failed process is not trusted", () =
 
   it("refuses healthy-looking Codex JSON printed by a non-zero exit", async () => {
     const probe = createCliResourceProbe({
-      processRunner: runnerReturning({
-        exitCode: 9,
-        stdout: JSON.stringify({ checks: { "auth.credentials": { status: "ok" } } }),
-      }),
+      processRunner: runnerReturning({}),
+      codexStatusTransport: {
+        run: async () => ({
+          terminationReason: "EXITED",
+          exitCode: 9,
+          signal: null,
+          stdout: JSON.stringify({
+            account: { type: "chatgpt", planType: "pro" },
+            requiresOpenaiAuth: true,
+            limits: { planType: "pro", primary: { usedPercent: 1 }, secondary: null, credits: { hasCredits: false, unlimited: false } },
+          }),
+          stderr: "",
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          startedAt: 0,
+          finishedAt: 1,
+          durationMs: 1,
+        }),
+      },
       claudeExecutable: "/usr/bin/true",
       codexExecutable: "/usr/bin/true",
       cwd: "/tmp",

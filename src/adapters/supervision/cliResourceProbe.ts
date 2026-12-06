@@ -4,16 +4,17 @@
  * Uses only commands measured on this machine, each of which is a local or
  * auth-status check that consumes no model quota:
  *
- *   codex doctor --json    -> checks["auth.credentials"].status, and
- *                             .details{"stored auth mode","stored API key"}
+ *   codex app-server --stdio -> account/read + account/rateLimits/read (status
+ *                             only; see codexAccountStatusTransport.ts). The
+ *                             former `codex doctor --json` no longer exists in
+ *                             the installed CLI.
  *   claude auth status     -> {loggedIn, authMethod, apiProvider, subscriptionType}
  *
- * Measured on this installation (claude 2.1.238, codex-cli 0.149.0): a
- * subscription-backed session reports `apiProvider:"firstParty"` with
- * `subscriptionType:"max"`, and codex reports `"stored auth mode":"chatgpt"`
- * with `"stored API key":"false"`. Those exact fields — not the surrounding
- * prose — are what `claudeBillingModeFrom`/`codexBillingModeFrom` read to decide
- * whether using the resource is a FINANCIAL action (NEW-FIN-1).
+ * Measured on this installation: a subscription-backed claude session reports
+ * `apiProvider:"firstParty"` with `subscriptionType:"max"`; codex reports its
+ * own account type, plan type and credit flags. Those exact fields — not the
+ * surrounding prose — decide whether using the resource is a FINANCIAL action
+ * (NEW-FIN-1).
  *
  * NO MODEL IS EVER INVOKED HERE. Asking a model whether a model is available is
  * the exact circularity TASK-006 exists to remove, and it would also consume
@@ -33,13 +34,11 @@ import { isAbsolute } from "node:path";
 
 import { ValidationError } from "../../domain/errors.js";
 import type { ProcessRunner } from "../../ports/processRunner.js";
-import {
-  interpretClaudeAuthStatus,
-  interpretCodexDoctorJson,
-  type Classification,
-} from "../../supervision/resourceClassifier.js";
+import { classifyCodexAccountStatus } from "../../supervision/codexAccountProbe.js";
+import { interpretClaudeAuthStatus, type Classification } from "../../supervision/resourceClassifier.js";
 import type { ResourceProbe } from "../../supervision/supervisorPorts.js";
 import { DEFAULT_WORKER_ENVIRONMENT_POLICY, type EnvironmentPolicy } from "../workers/environmentPolicy.js";
+import { createNativeCodexAccountStatusTransport, type CodexAccountStatusTransport } from "./codexAccountStatusTransport.js";
 
 export interface CliResourceProbeDeps {
   readonly processRunner: ProcessRunner;
@@ -59,6 +58,8 @@ export interface CliResourceProbeDeps {
   readonly cwd: string;
   readonly timeoutMs?: number;
   readonly environmentPolicy?: EnvironmentPolicy;
+  /** Status-only Codex transport. Defaults to the reviewed native spawn. */
+  readonly codexStatusTransport?: CodexAccountStatusTransport;
 }
 
 const DEFAULT_PROBE_TIMEOUT_MS = 60_000;
@@ -104,6 +105,8 @@ export function createCliResourceProbe(deps: CliResourceProbeDeps): ResourceProb
   const timeoutMs = deps.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const claudeExecutable = requireAbsolute(deps.claudeExecutable ?? resolveFromPathOnce("claude"), "claude");
   const codexExecutable = requireAbsolute(deps.codexExecutable ?? resolveFromPathOnce("codex"), "codex");
+
+  const codexTransport = deps.codexStatusTransport ?? createNativeCodexAccountStatusTransport();
 
   async function run(executable: string, argv: readonly string[]) {
     return deps.processRunner.run({
@@ -151,8 +154,17 @@ export function createCliResourceProbe(deps: CliResourceProbeDeps): ResourceProb
       }
 
       if (provider === "codex-cli") {
-        const result = await run(codexExecutable, ["doctor", "--json"]);
-        return requireCleanExit(result, "codex doctor") ?? interpretCodexDoctorJson(result.stdout);
+        const result = await codexTransport.run({
+          executable: codexExecutable,
+          cwd: deps.cwd,
+          env: buildEnv(policy),
+          timeoutMs,
+          maxOutputBytes: MAX_PROBE_OUTPUT_BYTES,
+        });
+        if (result.stdoutTruncated || result.stderrTruncated || result.signal !== null) {
+          return { state: "UNKNOWN_FAILURE", reason: "codex account status was truncated or interrupted" };
+        }
+        return requireCleanExit(result, "codex account status") ?? classifyCodexAccountStatus(result.stdout);
       }
 
       // An unknown provider is not optimistically assumed usable.
