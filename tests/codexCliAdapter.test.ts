@@ -15,6 +15,7 @@ import { after, describe, it } from "node:test";
 import { createNodeProcessRunner } from "../src/adapters/process/nodeProcessRunner.js";
 import {
   buildCodexInvocation,
+  codexWorkspaceArgument,
   createCodexCliWorker,
   extractCodexFinalMessage,
   interpretCodexOutput,
@@ -23,7 +24,7 @@ import {
 } from "../src/adapters/workers/codexCliAdapter.js";
 import { resolveWorkspace } from "../src/adapters/workers/workspace.js";
 import type { AcceptanceCriterion } from "../src/domain/acceptanceCriterion.js";
-import type { ProcessResult } from "../src/ports/processRunner.js";
+import type { ProcessRequest, ProcessResult } from "../src/ports/processRunner.js";
 import type { WorkerRequest } from "../src/ports/worker.js";
 import { fakeCliPath } from "./support/fakeCli.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
@@ -119,6 +120,49 @@ describe("codexCliAdapter: argv shape (verified invocation)", () => {
       effort: "high",
     });
     assert.deepEqual(plan.argv, ["exec", "--json", "-C", workspace.root, "-m", "m", "-c", 'model_reasoning_effort="high"', "--sandbox", "read-only", "PROMPT_TEXT"]);
+  });
+});
+
+describe("codexCliAdapter: WSL Windows workspace argv", () => {
+  const root = "/mnt/d/Factory workspace/project";
+  const executable = "/mnt/c/Program Files/Codex/codex.exe";
+  it("maps only the Windows-native child argument, preserving all other argv", () => {
+    const args = { request: request(), prompt: "PROMPT", workspace: { root, repositoryRoot: root }, model: "gpt-6-astra", effort: "medium" };
+    const original = buildCodexInvocation(args);
+    const mapped = buildCodexInvocation(args, executable, "linux");
+    const expected = [...original.argv];
+    expected[3] = "D:/Factory workspace/project";
+    assert.deepEqual(mapped.argv, expected);
+    assert.deepEqual(mapped.effortApplication, original.effortApplication);
+    assert.equal(mapped.argv[mapped.argv.indexOf("--sandbox") + 1], "read-only");
+    assert.equal(codexWorkspaceArgument("/mnt/d/", executable, "linux"), "D:/");
+  });
+  it("leaves native Linux, Windows host, bare commands and other roots unchanged", () => {
+    for (const [path, exe, platform] of [
+      [root, "/usr/bin/codex", "linux"], [root, "codex", "linux"],
+      [root, "/home/bin/codex.exe", "linux"], [root, executable, "win32"],
+      [root, executable, "darwin"], ["/home/user/project", executable, "linux"],
+      ["D:/Factory workspace/project", executable, "win32"],
+    ] as const) assert.equal(codexWorkspaceArgument(path, exe, platform), path);
+    assert.equal(codexWorkspaceArgument(root, undefined, "linux"), root);
+  });
+  it("worker closure forwards mapped -C while keeping host cwd and environment", async () => {
+    const calls: ProcessRequest[] = [];
+    const worker = createCodexCliWorker({
+      executable, model: "gpt-6-astra", effort: "medium",
+      workspace: { root, repositoryRoot: root },
+      environmentPolicy: { allowedVars: [] },
+      processRunner: { run: async (r) => { calls.push(r); return fakeProcessResult({}); } },
+    });
+    await worker.execute(request());
+    assert.equal(calls.length, 1);
+    const call = calls[0]!;
+    assert.equal(call.cwd, root);
+    assert.equal(call.executable, executable);
+    assert.deepEqual(call.env, {});
+    assert.equal(call.argv[3], process.platform === "linux" ? "D:/Factory workspace/project" : root);
+    assert.equal(call.argv[call.argv.indexOf("--sandbox") + 1], "read-only");
+    assert.equal(call.timeoutMs, null);
   });
 });
 
