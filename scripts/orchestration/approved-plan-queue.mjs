@@ -20,6 +20,25 @@ export async function drainQueue(tick, isPaused, limit = 1) {
   return results;
 }
 
+// util-linux `flock -E/--conflict-exit-code` makes lock contention distinguishable from
+// flock's own failures (which use 1, 64, ...). Only this code means another holder owns the lock.
+export const FLOCK_CONFLICT_EXIT_CODE = 75;
+const FLOCK = '/usr/bin/flock';
+
+/** true = acquired, false = contended (BUSY). Anything else throws; it is never BUSY. */
+export function acquireLease(lease, spawn = spawnSync) {
+  const r = spawn(FLOCK, ['--nonblock', '--conflict-exit-code', String(FLOCK_CONFLICT_EXIT_CODE), '3'],
+    { stdio: ['ignore', 'pipe', 'pipe', lease], encoding: 'utf8' });
+  if (r.error !== undefined || r.status === null || r.status === undefined) {
+    const why = r.error?.message ?? (r.signal ? `terminated by signal ${r.signal}` : 'no exit status');
+    throw Error(`Could not run ${FLOCK} to acquire the queue lock (${why}); is util-linux flock installed and executable?`);
+  }
+  if (r.status === 0) return true;
+  if (r.status === FLOCK_CONFLICT_EXIT_CODE) return false;
+  const detail = String(r.stderr ?? '').trim();
+  throw Error(`${FLOCK} failed with exit status ${r.status}${detail ? `: ${detail}` : ''}; lock state unknown, refusing to proceed`);
+}
+
 async function main() {
 if (process.platform !== 'linux') throw Error('This local host requires Linux flock');
 const config = JSON.parse(readFileSync(process.argv[2], 'utf8').replace(/^\uFEFF/, ''));
@@ -31,8 +50,9 @@ if (config.pauseFile !== undefined && (typeof config.pauseFile !== 'string' || !
 mkdirSync(dirname(config.lock), { recursive: true, mode: 0o700 });
 const lease = openSync(config.lock, 'a', 0o600);
 // flock owns the inherited open-file description, retained by this process.
-const acquired = spawnSync('/usr/bin/flock', ['--nonblock', '3'], { stdio: ['ignore', 'pipe', 'pipe', lease] });
-if (acquired.status !== 0) { closeSync(lease); console.log(JSON.stringify({ kind: 'BUSY' })); process.exit(0); }
+let acquired;
+try { acquired = acquireLease(lease); } catch (error) { closeSync(lease); throw error; }
+if (!acquired) { closeSync(lease); console.log(JSON.stringify({ kind: 'BUSY' })); process.exit(0); }
 let plans;
 try {
   plans = createSqlitePlanRepository(config.plansDb);

@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { writeState, type DurableState } from "./support/queueRestartChild.js";
 import type { Plan, PlanPhase } from "../src/planning/planTypes.js";
 import { tickApprovedPlanQueue, type ApprovedPlanQueueDeps, type QueueCheckpoint } from "../src/supervision/approvedPlanQueue.js";
 import { newPlanning, planAtReview, authorizePlanHuman, PLAN_HUMAN } from "./support/planFixtures.js";
@@ -115,4 +121,102 @@ it("host rereads pause before a successor callback and defaults to one tick", as
   calls = 0;
   await drainQueue(async () => { calls++; return { kind: "SETTLED" }; }, () => false);
   assert.equal(calls, 1);
+});
+
+// ---- restart recovery across genuinely separate OS processes ----------------
+// State shared between processes is ONE disk file (atomic-rename writes).
+function spawnTick(mode: string, file: string): { status: number | null; kind?: string; planId?: string } {
+  const child = fileURLToPath(new URL("./support/queueRestartChild.js", import.meta.url));
+  const r = spawnSync(process.execPath, [child, mode, file], { encoding: "utf8", timeout: 60_000 });
+  return { status: r.status, ...(r.stdout ? JSON.parse(r.stdout) as { kind: string; planId?: string } : {}) };
+}
+async function durable(plans: (f: Awaited<ReturnType<typeof fixture>>) => Plan[]) {
+  const f = await fixture();
+  const dir = mkdtempSync(join(tmpdir(), "sf-queue-restart-"));
+  const file = join(dir, "state.json");
+  writeState(file, { projectId: f.context.projectId, plans: plans(f), checkpoint: {}, edits: {} });
+  return { dir, file, read: () => JSON.parse(readFileSync(file, "utf8")) as DurableState };
+}
+
+it("process dies after edit+terminal state commit but before ACK: fresh process recovers, advances once, replay is a no-op", async () => {
+  const d = await durable(f => [f.plan, { ...f.plan, id: `${f.plan.id}-second` as Plan["id"], startedAt: f.plan.startedAt + 1 }]);
+  try {
+    const [first, second] = d.read().plans.map(p => p.id);
+    // Process A: claims plan 1, performs the one accepted edit, commits WAITING_FOR_HUMAN, dies (exit 86) before settle.
+    const a = spawnTick("crash-after-commit", d.file);
+    assert.equal(a.status, 86);
+    let s = d.read();
+    assert.deepEqual(s.edits, { [first!]: 1 });
+    assert.equal(s.plans[0]!.phase, "WAITING_FOR_HUMAN");
+    assert.equal(s.plans[1]!.phase, "APPROVED", "successor untouched by the dead process");
+    assert.equal(s.checkpoint.pending?.planId, first, "pending claim survived the crash; settled was never written");
+    assert.equal(s.checkpoint.settled, undefined);
+    // Process B: fresh open of the same state. Verified terminal status settles the claim (ACK recovery) and
+    // the next eligible approved plan is dispatched exactly once; plan 1 is NOT re-dispatched.
+    const b = spawnTick("tick", d.file);
+    assert.equal(b.status, 0); assert.equal(b.kind, "SETTLED"); assert.equal(b.planId, second);
+    s = d.read();
+    assert.deepEqual(s.edits, { [first!]: 1, [second!]: 1 });
+    assert.equal(s.checkpoint.settled?.planId, second); assert.equal(s.checkpoint.pending, undefined);
+    // Process C: replay. Nothing is lost or duplicated.
+    const c = spawnTick("tick", d.file);
+    assert.equal(c.status, 0); assert.equal(c.kind, "IDLE");
+    assert.deepEqual(d.read().edits, { [first!]: 1, [second!]: 1 });
+  } finally { rmSync(d.dir, { recursive: true, force: true }); }
+});
+
+it("persisted pending claim with ambiguous non-terminal phase stays UNCERTAIN across fresh processes: no re-dispatch, no successor", async () => {
+  const d = await durable(f => [{ ...f.plan, phase: "EXECUTING" }, { ...f.plan, id: `${f.plan.id}-second` as Plan["id"], startedAt: f.plan.startedAt + 1 }]);
+  try {
+    const first = d.read().plans[0]!;
+    const pending = { planId: first.id, version: first.version, digest: first.approvedDigest! };
+    const seeded = d.read(); seeded.checkpoint = { pending }; writeState(d.file, seeded);
+    for (let i = 0; i < 2; i++) { // two independent fresh processes
+      const r = spawnTick("tick", d.file);
+      assert.equal(r.status, 0); assert.equal(r.kind, "UNCERTAIN"); assert.equal(r.planId, first.id);
+      const s = d.read();
+      assert.deepEqual(s.checkpoint, { pending }, "pending preserved verbatim");
+      assert.deepEqual(s.edits, {}, "no dispatch of the claimed plan or its successor");
+      assert.equal(s.plans[1]!.phase, "APPROVED", "successor not started");
+    }
+  } finally { rmSync(d.dir, { recursive: true, force: true }); }
+});
+
+// ---- flock lease: only success and the explicit conflict code are decisions ---
+type FlockResult = { status: number | null; signal?: string | null; error?: Error; stderr?: string };
+async function lease(result: FlockResult) {
+  const { acquireLease, FLOCK_CONFLICT_EXIT_CODE } = await import(new URL("../../scripts/orchestration/approved-plan-queue.mjs", import.meta.url).href);
+  const seen: { cmd: string; args: string[]; stdio: unknown[] }[] = [];
+  const spawn = (cmd: string, args: string[], o: { stdio: unknown[] }) => { seen.push({ cmd, args, stdio: o.stdio }); return result; };
+  return { run: () => acquireLease(7, spawn) as boolean, seen, code: FLOCK_CONFLICT_EXIT_CODE as number };
+}
+it("flock status 0 means acquired, with explicit conflict code and inherited lease fd 3", async () => {
+  const l = await lease({ status: 0 });
+  assert.equal(l.run(), true);
+  assert.equal(l.seen[0]!.cmd, "/usr/bin/flock");
+  assert.deepEqual(l.seen[0]!.args, ["--nonblock", "--conflict-exit-code", String(l.code), "3"]);
+  assert.equal(l.seen[0]!.stdio[3], 7);
+});
+it("only the explicit flock conflict exit code means BUSY", async () => {
+  const l = await lease({ status: 75 });
+  assert.equal(l.code, 75);
+  assert.equal(l.run(), false);
+});
+it("generic flock status 1 is a failure, not BUSY", async () => {
+  const l = await lease({ status: 1, stderr: "flock: bad file descriptor\n" });
+  assert.throws(() => l.run(), /exit status 1: flock: bad file descriptor/);
+});
+it("spawn error / null status (ENOENT, EACCES, signal) throws an actionable failure, not BUSY", async () => {
+  for (const r of [
+    { status: null, error: Object.assign(Error("spawnSync /usr/bin/flock ENOENT"), { code: "ENOENT" }) },
+    { status: null, error: Object.assign(Error("spawnSync /usr/bin/flock EACCES"), { code: "EACCES" }) },
+    { status: null, signal: "SIGKILL" },
+  ] as FlockResult[]) {
+    const l = await lease(r);
+    assert.throws(() => l.run(), /Could not run \/usr\/bin\/flock.*util-linux flock installed/);
+  }
+});
+it("other flock failure codes (e.g. 64 usage) throw", async () => {
+  const l = await lease({ status: 64, stderr: "flock: unrecognized option" });
+  assert.throws(() => l.run(), /exit status 64.*refusing to proceed/);
 });
