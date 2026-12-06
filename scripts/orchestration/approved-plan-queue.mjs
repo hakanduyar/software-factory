@@ -1,18 +1,33 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { dirname, isAbsolute } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createSqlitePlanRepository } from '../../dist/src/adapters/planning/sqlitePlanRepository.js';
 import { createNodeProcessRunner } from '../../dist/src/adapters/process/nodeProcessRunner.js';
 import { createChildPlanAdvancer, createChildPlanStateReader } from '../../dist/src/adapters/supervision/childPlanAdvancer.js';
 import { createCliResourceProbe } from '../../dist/src/adapters/supervision/cliResourceProbe.js';
 import { tickApprovedPlanQueue } from '../../dist/src/supervision/approvedPlanQueue.js';
 
+export async function drainQueue(tick, isPaused, limit = 1) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 4) throw Error('maxPlansPerWake must be an integer from 1 to 4');
+  const results = [];
+  for (let index = 0; index < limit; index++) {
+    if (await isPaused()) { results.push({ kind: 'PAUSED' }); break; }
+    const result = await tick();
+    results.push(result);
+    if (result.kind !== 'SETTLED') break;
+  }
+  return results;
+}
+
+async function main() {
 if (process.platform !== 'linux') throw Error('This local host requires Linux flock');
 const config = JSON.parse(readFileSync(process.argv[2], 'utf8').replace(/^\uFEFF/, ''));
 for (const key of ['plansDb', 'factoryDb', 'loopsDb', 'checkpoint', 'lock', 'cwd']) {
   if (typeof config[key] !== 'string' || !isAbsolute(config[key])) throw Error(`Absolute ${key} required`);
 }
 if (typeof config.projectId !== 'string' || !config.projectId) throw Error('projectId required');
+if (config.pauseFile !== undefined && (typeof config.pauseFile !== 'string' || !isAbsolute(config.pauseFile))) throw Error('Absolute pauseFile required');
 mkdirSync(dirname(config.lock), { recursive: true, mode: 0o700 });
 const lease = openSync(config.lock, 'a', 0o600);
 // flock owns the inherited open-file description, retained by this process.
@@ -36,7 +51,7 @@ try {
       try { fsyncSync(directory); } finally { closeSync(directory); }
     },
   };
-  const result = await tickApprovedPlanQueue({ plans, checkpoint,
+  const deps = { plans, checkpoint,
     state: createChildPlanStateReader(child), advancer: createChildPlanAdvancer(child),
     async probe(resource, plan) {
       const workers = [plan.planner, plan.execution.implementer, plan.execution.reviewer];
@@ -50,6 +65,10 @@ try {
         ...(codex[0] === undefined ? {} : { codexExecutable: codex[0] }) });
       return probe.probe(resource.tool, resource.model);
     },
-  }, config.projectId, config.paused === true);
-  console.log(JSON.stringify(result));
+  };
+  const results = await drainQueue(() => tickApprovedPlanQueue(deps, config.projectId),
+    () => config.paused === true || (config.pauseFile !== undefined && existsSync(config.pauseFile)), config.maxPlansPerWake ?? 1);
+  for (const result of results) console.log(JSON.stringify(result));
 } finally { plans?.close(); closeSync(lease); }
+}
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

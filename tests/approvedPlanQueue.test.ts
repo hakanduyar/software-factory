@@ -91,3 +91,28 @@ it("post-callback authority recovery preserves the original claim", async () => 
   assert.equal((await tickApprovedPlanQueue({ ...f.deps, state }, f.context.projectId)).kind, "UNCERTAIN");
   assert.ok(f.saved.pending); assert.equal(f.calls, 1);
 });
+it("host drains settled successors immediately within the bound and stops on all other outcomes", async () => {
+  const { drainQueue } = await import(new URL("../../scripts/orchestration/approved-plan-queue.mjs", import.meta.url).href);
+  let calls = 0;
+  const results = await drainQueue(async () => ({ kind: ++calls < 3 ? "SETTLED" : "IDLE" }), () => false, 4);
+  assert.deepEqual(results.map((r: { kind: string }) => r.kind), ["SETTLED", "SETTLED", "IDLE"]);
+  calls = 0;
+  await drainQueue(async () => { calls++; return { kind: "SETTLED" }; }, () => false, 4);
+  assert.equal(calls, 4);
+  for (const kind of ["IDLE", "UNCERTAIN", "INELIGIBLE", "CHANGED", "PAUSED", "BUSY"]) {
+    calls = 0;
+    await drainQueue(async () => { calls++; return { kind }; }, () => false, 4);
+    assert.equal(calls, 1);
+  }
+  for (const limit of [0, 5, 1.5]) await assert.rejects(drainQueue(async () => { throw Error("must not execute"); }, () => false, limit), /integer from 1 to 4/);
+});
+it("host rereads pause before a successor callback and defaults to one tick", async () => {
+  const { drainQueue } = await import(new URL("../../scripts/orchestration/approved-plan-queue.mjs", import.meta.url).href);
+  let paused = false; let calls = 0;
+  const result = await drainQueue(async () => { calls++; paused = true; return { kind: "SETTLED" }; }, () => paused, 4);
+  assert.equal(calls, 1);
+  assert.equal(result[1].kind, "PAUSED");
+  calls = 0;
+  await drainQueue(async () => { calls++; return { kind: "SETTLED" }; }, () => false);
+  assert.equal(calls, 1);
+});
