@@ -501,7 +501,15 @@ export class EngineeringLoopService {
     if (loop.budget.maxWallClockMs !== undefined && this.clock.now() - loop.startedAt > loop.budget.maxWallClockMs) {
       return { reason: `wall-clock budget of ${loop.budget.maxWallClockMs}ms exceeded`, kind: "WALL_CLOCK" };
     }
-    if (loop.budget.maxTotalRuns !== undefined && loop.totalRunCount >= loop.budget.maxTotalRuns) {
+    // Reconciliation has already verified these IDs against Factory runs.
+    // Consuming an existing outcome is not another launch: at the exact cap
+    // it must still record a review verdict (or the actual execution failure).
+    const last = loop.iterations.at(-1);
+    const settlingCompletedRun =
+      (loop.phase === "IMPLEMENTING" && last?.implementerRunId !== undefined) ||
+      (loop.phase === "VERIFYING" && last?.verificationRunId !== undefined) ||
+      (loop.phase === "REVIEWING" && last?.reviewerRunId !== undefined);
+    if (loop.budget.maxTotalRuns !== undefined && loop.totalRunCount >= loop.budget.maxTotalRuns && !settlingCompletedRun) {
       return { reason: `maximum total run count of ${loop.budget.maxTotalRuns} reached`, kind: "TOTAL_RUNS" };
     }
     return undefined;
