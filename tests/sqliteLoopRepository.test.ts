@@ -275,3 +275,10 @@ describe("createSqliteLoopRepository: nullable author timeout", () => {
     }
   });
 });
+
+it("retains executable and inline settings after closing/reopening the loop store",async()=>{
+ const path=tempDbPath();let repo=createSqliteLoopRepository(path);
+ const worker={tool:"claude-code" as const,model:"sonnet",executable:process.execPath,settingsOverride:{remoteControlAtStartup:false as const}};
+ const loop=fixtureLoop({implementer:worker});await repo.create(loop);repo.close();repo=createSqliteLoopRepository(path);
+ try{assert.deepEqual((await repo.findById(loop.id))?.implementer,worker);}finally{repo.close();}
+});

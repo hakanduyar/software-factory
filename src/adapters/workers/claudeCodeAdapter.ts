@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig, type WorkerLaunchConfig } from "./workerLaunchConfig.js";
 /**
  * Claude Code CLI adapter (TASK-003).
  *
@@ -54,7 +55,7 @@ import { DEFAULT_WORKER_ENVIRONMENT_POLICY, type EnvironmentPolicy } from "./env
 import { normalizeAuthorTimeoutMs, type EffortApplication } from "./workerModelConfig.js";
 import type { Workspace } from "./workspace.js";
 
-export interface ClaudeCodeWorkerOptions {
+export interface ClaudeCodeWorkerOptions extends Pick<WorkerLaunchConfig, "settingsOverride"> {
   readonly id?: string;
   /** Overridable so tests point this at a fake CLI fixture instead of the real `claude` binary. */
   readonly executable?: string;
@@ -166,6 +167,7 @@ export function interpretClaudeOutput(processResult: ProcessResult): CliReported
 }
 
 export function createClaudeCodeWorker(options: ClaudeCodeWorkerOptions): Worker {
+  const { settingsOverride } = parseWorkerLaunchConfig({ tool: "claude-code", settingsOverride: options.settingsOverride });
   const executable = options.executable ?? "claude";
   return createCliWorker({
     id: options.id ?? "claude-code",
@@ -178,7 +180,12 @@ export function createClaudeCodeWorker(options: ClaudeCodeWorkerOptions): Worker
     workspace: options.workspace,
     processRunner: options.processRunner,
     environmentPolicy: options.environmentPolicy ?? DEFAULT_WORKER_ENVIRONMENT_POLICY,
-    buildInvocation: buildClaudeInvocation,
+    buildInvocation: (args) => {
+      const invocation = buildClaudeInvocation(args);
+      return settingsOverride === undefined ? invocation : {
+        ...invocation, argv: [...invocation.argv, "--settings", JSON.stringify(settingsOverride)],
+      };
+    },
     interpretOutput: interpretClaudeOutput,
   });
 }

@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig } from "../adapters/workers/workerLaunchConfig.js";
 /**
  * Builds a real CLI-backed `Worker` from loop configuration (TASK-004 §3).
  *
@@ -30,8 +31,13 @@ export interface LoopWorkerFactoryOptions {
 }
 
 export function createLoopWorker(config: LoopWorkerConfig, options: LoopWorkerFactoryOptions): Worker {
+  const launch = parseWorkerLaunchConfig(config);
+  if (launch.executable !== undefined && options.executable !== undefined && launch.executable !== options.executable) {
+    throw new ValidationError("configured executable conflicts with factory executable override");
+  }
   const shared = {
-    ...(options.executable === undefined ? {} : { executable: options.executable }),
+    ...launch,
+    ...(launch.executable !== undefined || options.executable === undefined ? {} : { executable: options.executable }),
     model: config.model,
     ...(config.effort === undefined ? {} : { effort: config.effort }),
     // Explicit null must stay null: no `??` fallback to a finite value. Finite/malformed values are

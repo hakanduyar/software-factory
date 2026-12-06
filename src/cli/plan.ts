@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig } from "../adapters/workers/workerLaunchConfig.js";
 /**
  * `sf plan start|status|answer|approve|reject|resume|cancel` — CLI surface for
  * the TASK-005 durable planner. Wires the durable SQLite `FactoryStore`
@@ -166,6 +167,7 @@ function validateWorkerConfig(value: unknown, field: string): PlannerConfig {
   const timeoutMs = optionalAuthorTimeout(row.timeoutMs, `${field}.timeoutMs`);
 
   return {
+    ...parseWorkerLaunchConfig(row),
     tool: row.tool,
     model: row.model,
     ...(effort === undefined ? {} : { effort }),
@@ -345,6 +347,7 @@ interface OpenStores {
 
 function toLoopWorkerConfig(config: PlannerConfig, what: string): LoopWorkerConfig {
   return {
+    ...parseWorkerLaunchConfig(config),
     tool: requireWorkerTool(config.tool, what),
     model: config.model,
     ...(config.effort === undefined ? {} : { effort: config.effort }),
@@ -450,6 +453,7 @@ function openStores(
     ...(execution.loopBudget === undefined ? {} : { budget: execution.loopBudget }),
   });
   const plannerWorker = createCliPlannerWorker({
+    ...parseWorkerLaunchConfig(planner),
     tool: plannerTool,
     model: planner.model,
     ...(planner.effort === undefined ? {} : { effort: planner.effort }),

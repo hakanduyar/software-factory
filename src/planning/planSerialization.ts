@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig } from "../adapters/workers/workerLaunchConfig.js";
 /**
  * Strict parse/validation for persisted Plan rows (TASK-005 §12).
  *
@@ -200,7 +201,9 @@ function parsePlannerConfig(value: unknown, context: string): PlannerConfig {
   const row = asObject(value, context);
   const effort = optionalStr(row, "effort", context);
   const timeoutMs = optionalNullableAuthorTimeout(row, "timeoutMs", context);
+  const launch = parseWorkerLaunchConfig(row, (message) => corrupt(context, message));
   return {
+    ...launch,
     tool: str(row, "tool", context),
     model: str(row, "model", context),
     ...(effort === undefined ? {} : { effort }),

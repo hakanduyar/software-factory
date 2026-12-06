@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig } from "../adapters/workers/workerLaunchConfig.js";
 /**
  * `sf loop start|status|resume|cancel` — CLI surface for the TASK-004
  * autonomous engineering loop. Wires the durable SQLite `FactoryStore`
@@ -192,6 +193,8 @@ function loadLoopConfig(configPath: string): LoopCliConfig {
 
   const implementer = row.implementer as LoopWorkerConfig | undefined;
   const reviewer = row.reviewer as LoopWorkerConfig | undefined;
+  if (implementer !== undefined) parseWorkerLaunchConfig(implementer);
+  if (reviewer !== undefined) parseWorkerLaunchConfig(reviewer);
   const verificationCommands = row.verificationCommands === undefined ? undefined : validateVerificationCommands(row.verificationCommands);
   const budget = row.budget as Partial<LoopBudget> | undefined;
   // Present-but-wrong (null, array, malformed) refuses; only an absent key means "no selection".

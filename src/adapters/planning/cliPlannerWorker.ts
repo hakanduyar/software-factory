@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig, type WorkerLaunchConfig } from "../workers/workerLaunchConfig.js";
 /**
  * The real `PlannerWorker`: a thin adapter onto the accepted TASK-003 CLI
  * worker adapters (Claude Code / Codex CLI), reached through TASK-004's
@@ -44,7 +45,7 @@ import type { WorkerTool } from "../workers/workerModelConfig.js";
  */
 const TRANSCRIPT_REFERENCE_SUFFIX = "/transcript";
 
-export interface CliPlannerWorkerDeps {
+export interface CliPlannerWorkerDeps extends WorkerLaunchConfig {
   readonly tool: WorkerTool;
   readonly model: string;
   readonly effort?: string;
@@ -67,6 +68,7 @@ function defaultCreateWorker(config: LoopWorkerConfig, workspace: Workspace, pro
 
 export function createCliPlannerWorker(deps: CliPlannerWorkerDeps): PlannerWorker {
   const config: LoopWorkerConfig = {
+    ...parseWorkerLaunchConfig(deps),
     tool: deps.tool,
     model: deps.model,
     ...(deps.effort === undefined ? {} : { effort: deps.effort }),

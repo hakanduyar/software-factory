@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig } from "../adapters/workers/workerLaunchConfig.js";
 /**
  * Strict parse/validation for persisted EngineeringLoop rows (TASK-004
  * remediation round 1, independent review HIGH 2 / PART G).
@@ -254,7 +255,9 @@ function parseWorkerConfig(value: unknown, context: string): LoopWorkerConfig {
   const row = asObject(value, context);
   const effort = optionalStr(row, "effort", context);
   const timeoutMs = optionalNullableAuthorTimeout(row, "timeoutMs", context);
+  const launch = parseWorkerLaunchConfig(row, (message) => corrupt(context, message));
   return {
+    ...launch,
     tool: oneOf(row, "tool", WORKER_TOOLS, context),
     model: str(row, "model", context),
     ...(effort === undefined ? {} : { effort }),

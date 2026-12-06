@@ -99,3 +99,35 @@ describe("createLoopWorker: author timeout policy", () => {
     assert.equal(calls.length, 0);
   });
 });
+
+describe("persisted launch configuration", () => {
+  it("forwards an absolute executable and one immutable settings JSON argv without changing role permissions", async () => {
+    const {runner,calls}=stub();
+    const settings = {remoteControlAtStartup:false as const};
+    const worker=createLoopWorker({tool:"claude-code",model:"sonnet",effort:"low",executable:process.execPath,settingsOverride:settings},
+      {workspace:resolveWorkspace(createTempWorkspace()),processRunner:runner,roles:["IMPLEMENTER","REVIEWER"]});
+    (settings as {remoteControlAtStartup:boolean}).remoteControlAtStartup=true;
+    await worker.execute(request());
+    await worker.execute({...request(),role:"REVIEWER"});
+    for(const call of calls){
+      assert.equal(call.executable,process.execPath);
+      assert.deepEqual(call.argv.slice(-2),["--settings",'{"remoteControlAtStartup":false}']);
+      assert.equal(call.argv.filter(x=>x==="--settings").length,1);
+      assert.equal(call.argv[call.argv.indexOf("--effort")+1],"low");
+    }
+    assert.equal(calls[0]!.argv[calls[0]!.argv.indexOf("--permission-mode")+1],"acceptEdits");
+    assert.equal(calls[1]!.argv[calls[1]!.argv.indexOf("--permission-mode")+1],"plan");
+  });
+  it("rejects malformed launch fields and conflicting executable seams before any runner",()=>{
+    const {runner,calls}=stub();const options={workspace:resolveWorkspace(createTempWorkspace()),processRunner:runner,roles:["IMPLEMENTER" as const]};
+    for(const executable of [null,"","relative","bad\0path",123]) assert.throws(()=>createLoopWorker({tool:"claude-code",model:"m",executable} as never,options),/executable/);
+    for(const settingsOverride of [null,[],{}, {remoteControlAtStartup:true}, {remoteControlAtStartup:false,permissions:"bypass"}]) assert.throws(()=>createLoopWorker({tool:"claude-code",model:"m",settingsOverride} as never,options),/settingsOverride/);
+    assert.throws(()=>createLoopWorker({tool:"codex-cli",model:"m",settingsOverride:{remoteControlAtStartup:false}},options),/claude-code only/);
+    assert.throws(()=>createLoopWorker({tool:"claude-code",model:"m",executable:process.execPath},{...options,executable:process.execPath+"-other"}),/conflicts/);
+    assert.equal(calls.length,0);
+  });
+  it("preserves Codex executable configuration without adding Claude settings",async()=>{
+    const {runner,calls}=stub();await createLoopWorker({tool:"codex-cli",model:"m",executable:process.execPath},{workspace:resolveWorkspace(createTempWorkspace()),processRunner:runner,roles:["IMPLEMENTER"]}).execute(request());
+    assert.equal(calls[0]!.executable,process.execPath);assert.equal(calls[0]!.argv.includes("--settings"),false);
+  });
+});

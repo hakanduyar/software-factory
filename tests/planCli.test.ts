@@ -1,3 +1,4 @@
+import { createSqliteStore } from "../src/adapters/sqlite/sqliteStore.js";
 /**
  * `sf plan start|status|answer|approve|reject|resume|cancel` CLI wiring
  * (docs/tasks/TASK-005-planner-task-generator.md §15) — the input-validation
@@ -36,9 +37,9 @@
  */
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 
 import { createCliPlannerWorker } from "../src/adapters/planning/cliPlannerWorker.js";
@@ -483,3 +484,34 @@ describe("createCliPlannerWorker — author timeout reaches the actual createWor
 });
 
 after(() => cleanupTempWorkspaces());
+
+it("planner factory receives pinned executable and inline settings",async()=>{
+ let seen:unknown;const worker={tool:"claude-code" as const,model:"sonnet",executable:process.execPath,settingsOverride:{remoteControlAtStartup:false as const}};
+ const planner=createCliPlannerWorker({...worker,workspace:resolveWorkspaceForTest(),processRunner:{run:async()=>{throw Error("no process");}},createWorker:config=>{
+ seen=config;return {id:"test",capabilities:{roles:["PLANNER"],deterministic:true},execute:async()=>({status:"FAILED",summary:"s",evidence:[],claimsAcceptanceMet:false})};}});
+ await planner.plan({projectKey:"P",intent:"i",constraints:[],answeredQuestions:[],projectRules:[],revision:1,attempt:1,correlationTag:"t",planId:"p"} as never);
+ assert.deepEqual(seen,worker);
+});
+
+it("CLI start and persisted resume retain exact launch config without a model call",{skip:process.platform==="win32"},async()=>{
+ const options=dbOptions();const workspace=createTempWorkspace();
+ const missingExe=join(fixtureDir(),"deliberately-absent-provider");
+ const worker={tool:"claude-code",model:"sonnet",effort:"low",executable:missingExe,settingsOverride:{remoteControlAtStartup:false}};
+ const store=createSqliteStore(options.factoryDbPath);
+ await store.projects.save({id:PROJECT_ID,key:"TEST",name:"test",createdAt:1000});store.close();
+ // Keep Git for workspace validation, but no provider command is resolvable even if executable forwarding regresses.
+ const previousPath=process.env.PATH;
+ const gitOnly=(previousPath??"").split(delimiter).filter(dir=>existsSync(join(dir,process.platform==="win32"?"git.exe":"git")) && !["claude","claude.exe","claude.cmd","codex","codex.exe","codex.cmd"].some(name=>existsSync(join(dir,name))));
+ assert.ok(gitOnly.length>0,"isolated Git-only PATH exists");
+ const nodeOnly=fixtureDir();symlinkSync(process.execPath,join(nodeOnly,"node"));
+ process.env.PATH=[nodeOnly,...gitOnly].join(delimiter);
+ try{
+  const view=await runPlanStart(PROJECT_ID,writeIntent(),writeConfig({workspace,planner:worker,implementer:worker,reviewer:worker,budget:{maxPlannerAttempts:1}}),options);
+  let repo=createSqlitePlanRepository(options.plansDbPath);
+  const saved=await repo.findById(view.id);repo.close();
+  assert.deepEqual(saved?.planner,worker);assert.deepEqual(saved?.execution.implementer,worker);assert.deepEqual(saved?.execution.reviewer,worker);
+  await runPlanResume(view.id,options);
+  repo=createSqlitePlanRepository(options.plansDbPath);
+  try{assert.deepEqual((await repo.findById(view.id))?.planner,worker);}finally{repo.close();}
+ }finally{if(previousPath===undefined)delete process.env.PATH;else process.env.PATH=previousPath;}
+});
