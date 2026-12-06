@@ -37,6 +37,7 @@ import { createSqliteStore } from "../src/adapters/sqlite/sqliteStore.js";
  */
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -59,6 +60,12 @@ import { createTempWorkspace, cleanupTempWorkspaces } from "./support/tempWorksp
 import { cleanupTempDbs, tempDbPath } from "./support/factoryFixtures.js";
 
 after(cleanupTempDbs);
+
+it("rejects --defer-drive outside approve before opening a plan or launching a worker", () => {
+  const result = spawnSync(process.execPath, ["dist/src/cli/main.js", "plan", "resume", "nonexistent", "--defer-drive"], { encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /only valid for plan approve/);
+});
 
 const createdFixtureDirs: string[] = [];
 after(() => {

@@ -331,6 +331,7 @@ function loadAnswers(answersPath: string): readonly SubmittedAnswer[] {
 // =====================================================================
 
 export interface PlanCliOptions {
+  readonly deferDrive?: boolean;
   readonly log?: (line: string) => void;
   readonly factoryDbPath?: string;
   readonly loopsDbPath?: string;
@@ -650,7 +651,7 @@ export async function runPlanApprove(planId: string, options: PlanCliOptions = {
     // interactive operator's own governance action; no agent can mint it.
     const operator = human("user:cli-operator", "CLI Operator");
     const authorization = factory.authorizeHuman(operator, CLI_CREDENTIAL);
-    const view = toPlanStatusView(await service.approve(planId, operator, authorization));
+    const view = toPlanStatusView(await service.approve(planId, operator, authorization, undefined, { deferDrive: options.deferDrive === true }));
     printStatus(view, log);
     return view;
   } finally {

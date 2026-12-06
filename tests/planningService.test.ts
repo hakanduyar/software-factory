@@ -307,6 +307,22 @@ describe("TASK-005 AC-4: only a trusted human may approve, reject, cancel or ans
     assert.equal(approved.approvedRevision, 1);
   });
 
+  it("deferred approval preserves genuine authority without materializing or dispatching", async () => {
+    const { context, plan } = await reviewReady();
+    await assert.rejects(context.service.approve(plan.id, PLAN_AGENT, undefined, undefined, { deferDrive: true }), HumanIdentityError);
+    const approved = await context.service.approve(plan.id, PLAN_HUMAN, authorizePlanHuman(context.factory), undefined, { deferDrive: true });
+    assert.equal(approved.phase, "APPROVED");
+    assert.ok(approved.approvalId);
+    assert.ok(approved.approvedDigest);
+    assert.equal(approved.approvedRevision, 1);
+    assert.equal(approved.materialized.length, 0);
+    assert.equal(approved.dispatches.length, 0);
+    assert.equal(context.dispatcher.startCount(), 0);
+    assert.equal((await context.service.status(plan.id)).phase, "APPROVED");
+    await context.service.resume(plan.id, approved.approvedDigest);
+    assert.ok(context.dispatcher.startCount() > 0, "the existing resume path executes deferred work");
+  });
+
   it("a refused approval causes ZERO authoritative mutation", async () => {
     const { context, plan } = await reviewReady();
     const before = await context.plans.findById(plan.id);

@@ -550,7 +550,7 @@ export class PlanningService {
    * digest from live state — this service never supplies the binding it is
    * about to be judged against.
    */
-  async approve(planId: string, actor: Actor, authorization: TrustedHumanToken | undefined, note?: string): Promise<Plan> {
+  async approve(planId: string, actor: Actor, authorization: TrustedHumanToken | undefined, note?: string, options: { readonly deferDrive?: boolean } = {}): Promise<Plan> {
     this.requireTrustedHuman(actor, authorization, `approve plan ${planId}`);
 
     const plan = await this.requirePlan(planId);
@@ -599,6 +599,7 @@ export class PlanningService {
       }
     }
     this.log(`[plan ${planId}] revision ${revision.revision} approved by ${actor.displayName}`);
+    if (options.deferDrive === true) return this.status(planId);
     return this.drive(planId);
   }
 
