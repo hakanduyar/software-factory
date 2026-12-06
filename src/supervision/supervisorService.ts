@@ -1714,18 +1714,27 @@ export class SupervisorService {
       };
     }
 
+    const usedResourceKey = implementerConfig !== undefined
+      ? resourceKey(implementerConfig.effectiveProvider, implementerConfig.effectiveModel)
+      : config?.ok === true
+        ? resourceKey(config.option.provider, config.option.model)
+        : undefined;
+    // An explicit zero-authority readiness check can request a human decision
+    // without launching a worker. Keep the claim budget, but do not invent a
+    // worker attempt (and therefore require nonexistent worker provenance).
+    const settlementState = declaredZeroAuthority && authorized.length === 0 &&
+      usedResourceKey === undefined && outcome.kind === "HUMAN_REQUIRED"
+      ? { ...running, roadmap: countUnlaunchedAttempt(running.roadmap, item.key) }
+      : running;
+
     return this.settle(
-      running,
+      settlementState,
       // R7-SEC-1: the snapshot this function captured, never whatever the
       // executor may have left behind in the object it was handed.
       settleItem,
       actionId,
       outcome,
-      implementerConfig !== undefined
-        ? resourceKey(implementerConfig.effectiveProvider, implementerConfig.effectiveModel)
-        : config?.ok === true
-          ? resourceKey(config.option.provider, config.option.model)
-          : undefined,
+      usedResourceKey,
       implementerConfig ?? (config?.ok === true ? config.config : undefined),
       authorized,
     );
