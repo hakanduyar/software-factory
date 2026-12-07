@@ -30,6 +30,7 @@ import type { AcceptanceCriterion } from "../src/domain/acceptanceCriterion.js";
 import type { ProcessRequest, ProcessResult, ProcessRunner } from "../src/ports/processRunner.js";
 import type { WorkerRequest } from "../src/ports/worker.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(cleanupTempWorkspaces);
 
@@ -87,6 +88,7 @@ function makeWorker(opts: {
     environmentPolicy: { allowedVars: [] },
     buildInvocation: () => ({ argv: [], effortApplication: { applied: false } }),
     interpretOutput: () => opts.reported,
+    admit: ALWAYS_ADMIT,
   };
   return createCliWorker(config);
 }

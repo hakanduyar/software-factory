@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig, type WorkerLaunchConfig } from "../workers/workerLaunchConfig.js";
 /**
  * The real `PlannerWorker`: a thin adapter onto the accepted TASK-003 CLI
  * worker adapters (Claude Code / Codex CLI), reached through TASK-004's
@@ -28,14 +29,16 @@
  * has no durable side effect.
  */
 
+import { ValidationError } from "../../domain/errors.js";
 import type { ProcessRunner } from "../../ports/processRunner.js";
-import type { Worker } from "../../ports/worker.js";
+import type { Worker, WorkerRequest } from "../../ports/worker.js";
 import { createLoopWorker } from "../../orchestration/loopWorkerFactory.js";
 import type { LoopWorkerConfig } from "../../orchestration/loopTypes.js";
 import { buildPlannerPrompt } from "../../planning/planPrompts.js";
 import type { PlannerOutcome, PlannerRequest, PlannerWorker } from "../../planning/plannerWorker.js";
 import type { Workspace } from "../workers/workspace.js";
 import type { WorkerTool } from "../workers/workerModelConfig.js";
+import type { DispatchAdmitter, DispatchBudget } from "../../supervision/modelDispatchAdmission.js";
 
 /**
  * The evidence channel carrying a structured, contract-satisfying tool answer
@@ -44,7 +47,7 @@ import type { WorkerTool } from "../workers/workerModelConfig.js";
  */
 const TRANSCRIPT_REFERENCE_SUFFIX = "/transcript";
 
-export interface CliPlannerWorkerDeps {
+export interface CliPlannerWorkerDeps extends WorkerLaunchConfig {
   readonly tool: WorkerTool;
   readonly model: string;
   readonly effort?: string;
@@ -54,29 +57,69 @@ export interface CliPlannerWorkerDeps {
   readonly processRunner: ProcessRunner;
   /** Overridable so tests can substitute a fake factory without launching a CLI. */
   readonly createWorker?: (config: LoopWorkerConfig, workspace: Workspace, processRunner: ProcessRunner) => Worker;
+  /**
+   * The shared dispatch-admission check (modelDispatchAdmission.ts), forwarded
+   * to the underlying CLI worker. Omitted means every dispatch is refused
+   * (`DENY_ALL_DISPATCH`). Ignored when `createWorker` is overridden, and
+   * ignored when `admitDispatch` is supplied (below) — the two are
+   * alternate wiring, not layered.
+   */
+  readonly admit?: DispatchAdmitter;
+  /**
+   * Builds the dispatch-admission check from a real, finite call budget,
+   * bound fresh for each `plan()` call from the durable plan budget carried
+   * as private dispatch metadata (falling back to `plannerAttemptBudget` only
+   * for callers that explicitly supply it). Takes priority over
+   * `admit` when supplied; omitted means `admit` (or `DENY_ALL_DISPATCH`)
+   * applies unchanged.
+   */
+  readonly admitDispatch?: (budget: DispatchBudget) => DispatchAdmitter;
+  /** Required when `admitDispatch` is supplied: this plan's `PlanBudget.maxPlannerAttempts`. */
+  readonly plannerAttemptBudget?: number;
 }
 
-function defaultCreateWorker(config: LoopWorkerConfig, workspace: Workspace, processRunner: ProcessRunner): Worker {
-  return createLoopWorker(config, {
-    workspace,
-    processRunner,
-    roles: ["PLANNER"],
-    ...(config.timeoutMs === undefined ? {} : { defaultTimeoutMs: config.timeoutMs }),
-  });
+function defaultCreateWorker(admit: DispatchAdmitter | undefined) {
+  return (config: LoopWorkerConfig, workspace: Workspace, processRunner: ProcessRunner): Worker =>
+    createLoopWorker(config, {
+      workspace,
+      processRunner,
+      roles: ["PLANNER"],
+      ...(config.timeoutMs === undefined ? {} : { defaultTimeoutMs: config.timeoutMs }),
+      ...(admit === undefined ? {} : { admit }),
+    });
 }
 
 export function createCliPlannerWorker(deps: CliPlannerWorkerDeps): PlannerWorker {
   const config: LoopWorkerConfig = {
+    ...parseWorkerLaunchConfig(deps),
     tool: deps.tool,
     model: deps.model,
     ...(deps.effort === undefined ? {} : { effort: deps.effort }),
     ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
   };
-  const create = deps.createWorker ?? defaultCreateWorker;
+  if (deps.admitDispatch !== undefined && deps.plannerAttemptBudget === undefined) {
+    throw new ValidationError("cliPlannerWorker: admitDispatch requires plannerAttemptBudget (PlanBudget.maxPlannerAttempts)");
+  }
 
   return {
     id: `cli-planner:${deps.tool}`,
     async plan(request: PlannerRequest): Promise<PlannerOutcome> {
+      // ADMISSION BOUND FRESH TO THIS CALL'S OWN REAL ATTEMPT COUNT: a
+      // `DispatchBudget` derived from `request.attempt` (1-based, within
+      // this plan revision) against `plannerAttemptBudget`
+      // (`PlanBudget.maxPlannerAttempts`) — not a budget this adapter
+      // invents. Takes priority over the static `admit`; see the deps doc.
+      const privateIdentity = (request as PlannerRequest & {
+        readonly dispatchIdentity?: { readonly ownerId?: string; readonly maxCalls?: number };
+      }).dispatchIdentity;
+      const maxCalls = privateIdentity?.maxCalls ?? deps.plannerAttemptBudget;
+      const admit =
+        deps.admitDispatch === undefined
+          ? deps.admit
+          : maxCalls === undefined
+            ? async () => ({ ok: false as const, reason: "planner dispatch has no durable finite attempt budget" })
+            : deps.admitDispatch({ maxCalls, usedCalls: request.attempt - 1 });
+      const create = deps.createWorker ?? defaultCreateWorker(admit);
       const worker = create(config, deps.workspace, deps.processRunner);
       const prompt = buildPlannerPrompt({
         projectKey: request.projectKey,
@@ -98,7 +141,14 @@ export function createCliPlannerWorker(deps: CliPlannerWorkerDeps): PlannerWorke
         title: `Plan revision ${request.revision} for ${request.planId}`,
         instructions: prompt,
         acceptanceCriteria: [],
-      });
+        // Private orchestration metadata: omitted from the prompt and request
+        // hash, but copied by cliWorker into the admission context.
+        dispatchIdentity: {
+          ownerId: privateIdentity?.ownerId,
+          attempt: request.attempt,
+          actionId: request.correlationTag,
+        },
+      } as WorkerRequest);
 
       // ONE structured channel, exactly as TASK-004's reviewer-verdict parser
       // consumes only `/transcript` evidence.

@@ -19,6 +19,7 @@ import { ValidationError } from "../src/domain/errors.js";
 import type { ProcessRequest, ProcessResult, ProcessRunner } from "../src/ports/processRunner.js";
 import type { WorkerRequest } from "../src/ports/worker.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(cleanupTempWorkspaces);
 
@@ -127,6 +128,7 @@ describe("opencodeCliAdapter: createOpenCodeCliWorker", () => {
       processRunner: runner,
       timeoutMs: null,
       effort: "high",
+      admit: ALWAYS_ADMIT,
     });
     assert.deepEqual([...worker.capabilities.roles], ["REVIEWER", "ANALYST"]);
     const outcome = await worker.execute(request());
@@ -153,7 +155,7 @@ describe("opencodeCliAdapter: createOpenCodeCliWorker", () => {
 
   it("absent effort is not recorded as requested; empty output yields no transcript", async () => {
     const { runner } = stubRunner(result());
-    const worker = createOpenCodeCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner });
+    const worker = createOpenCodeCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
     const outcome = await worker.execute(request());
     assert.ok(!outcome.evidence.some((e) => e.summary.includes("effort=")));
     assert.ok(!outcome.evidence.some((e) => e.reference.endsWith("/transcript")));
@@ -161,7 +163,7 @@ describe("opencodeCliAdapter: createOpenCodeCliWorker", () => {
 
   it("honours an executable override", async () => {
     const { runner, calls } = stubRunner(result());
-    const worker = createOpenCodeCliWorker({ executable: "stub-opencode", model: MODEL, roles: ["ANALYST"], workspace: workspace(), processRunner: runner });
+    const worker = createOpenCodeCliWorker({ executable: "stub-opencode", model: MODEL, roles: ["ANALYST"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
     await worker.execute(request());
     assert.equal(calls[0]!.executable, "stub-opencode");
   });
@@ -169,7 +171,7 @@ describe("opencodeCliAdapter: createOpenCodeCliWorker", () => {
   it("redacts secrets in informational text", async () => {
     const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
     const { runner } = stubRunner(result({ stdout: `token ${secret}` }));
-    const worker = createOpenCodeCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner });
+    const worker = createOpenCodeCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
     const outcome = await worker.execute(request());
     assert.ok(!JSON.stringify(outcome).includes(secret));
   });
@@ -195,7 +197,7 @@ describe("opencodeCliAdapter: createOpenCodeCliWorker", () => {
     ];
     for (const [pr, expected, meta] of cases) {
       const { runner } = stubRunner(pr);
-      const worker = createOpenCodeCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner });
+      const worker = createOpenCodeCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
       const outcome = await worker.execute(request());
       assert.equal(outcome.status, expected);
       assert.equal(outcome.claimsAcceptanceMet, false);

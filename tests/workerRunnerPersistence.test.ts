@@ -29,6 +29,7 @@ import { resolveWorkspace } from "../src/adapters/workers/workspace.js";
 import { cleanupTempDbs, newSqliteFactory, seedWorkItem, tempDbPath, toImplementing } from "./support/factoryFixtures.js";
 import { fakeCliPath } from "./support/fakeCli.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(() => {
   cleanupTempDbs();
@@ -51,6 +52,7 @@ describe("worker runner: SQLite durability with a real process-backed adapter", 
       workspace,
       processRunner: runner,
       environmentPolicy: { allowedVars: ["PATH"], extraVars: { FAKE_CODEX_SLEEP_MS: "400" } },
+      admit: ALWAYS_ADMIT,
     });
     built.factory.registerWorker(worker, ["IMPLEMENTER"]);
 

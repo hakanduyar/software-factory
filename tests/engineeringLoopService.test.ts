@@ -271,6 +271,35 @@ describe("EngineeringLoopService — reviewer verdict integrity", () => {
 });
 
 describe("EngineeringLoopService — budgets", () => {
+  it("settles the authoritative reviewer PASS at exactly three runs without launching a fourth", async () => {
+    const { factory, clock, loops, item } = await setup();
+    await toReady(factory, item.id);
+    const service = makeService(factory, loops, clock);
+    const loop = await service.start(baseInput(item.id, { budget: { maxIterations: 1, maxTotalRuns: 3 } }));
+    assert.equal(loop.phase, "WAITING_FOR_HUMAN");
+    assert.equal(loop.totalRunCount, 3);
+    assert.equal((await factory.listRuns(item.id)).length, 3);
+    assert.equal(loop.iterations[0]?.reviewVerdict, "PASS");
+    assert.ok(loop.iterations[0]?.reviewRecordId);
+    assert.equal((await factory.getWorkItem(item.id)).status, "WAITING_FOR_HUMAN");
+  });
+
+  it("consumes a failed reviewer at the cap as failure, never approval or a fourth run", async () => {
+    const { factory, clock, loops, item } = await setup();
+    await toReady(factory, item.id);
+    const service = makeService(factory, loops, clock, {
+      reviewerFactory: asLoopWorkerFactory(createScriptedReviewerWorker({ verdicts: ["PASS"], outcome: "FAILED" })),
+    });
+    const loop = await service.start(baseInput(item.id, { budget: { maxIterations: 1, maxTotalRuns: 3 } }));
+    assert.equal(loop.phase, "EXHAUSTED");
+    assert.equal(loop.totalRunCount, 3);
+    assert.equal((await factory.listRuns(item.id)).length, 3);
+    assert.equal(loop.iterations[0]?.reviewVerdict, undefined);
+    assert.match(loop.iterations[0]?.reviewParseError ?? "", /did not complete successfully/);
+    assert.match(loop.failureReason ?? "", /reviewer run .* failed to execute/);
+    assert.equal((await factory.getWorkItem(item.id)).status, "BLOCKED");
+  });
+
   it("enforces maxTotalRuns independently of maxIterations", async () => {
     const { factory, clock, loops, item } = await setup();
     await toReady(factory, item.id);
@@ -280,7 +309,9 @@ describe("EngineeringLoopService — budgets", () => {
 
     const loop = await service.start(baseInput(item.id, { budget: { maxIterations: 10, maxTotalRuns: 2 } }));
     assert.equal(loop.phase, "EXHAUSTED");
-    assert.ok(loop.totalRunCount <= 3, `expected totalRunCount to stop near the budget, got ${loop.totalRunCount}`);
+    assert.equal(loop.totalRunCount, 2, "the unlaunched reviewer must not exceed the exact cap");
+    assert.equal((await factory.listRuns(item.id)).length, 2);
+    assert.equal(loop.iterations[0]?.reviewerRunId, undefined);
   });
 
   it("enforces a wall-clock budget", async () => {

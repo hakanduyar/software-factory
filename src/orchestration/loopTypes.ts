@@ -1,3 +1,4 @@
+import type { WorkerLaunchConfig } from "../adapters/workers/workerLaunchConfig.js";
 /**
  * TASK-004 autonomous engineering loop — persisted state types.
  *
@@ -68,7 +69,7 @@ export const EXHAUSTION_KINDS = ["ITERATIONS", "TOTAL_RUNS", "WALL_CLOCK"] as co
 
 export type ExhaustionKind = (typeof EXHAUSTION_KINDS)[number];
 
-export interface LoopWorkerConfig {
+export interface LoopWorkerConfig extends WorkerLaunchConfig {
   readonly tool: WorkerTool;
   readonly model: string;
   readonly effort?: string;

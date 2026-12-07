@@ -45,7 +45,7 @@ import {
 } from "./loopDispatcher.js";
 import { PLANNER_OUTPUT_CONTRACT } from "./planPrompts.js";
 import { parsePlannerOutput } from "./plannerOutputContract.js";
-import type { PlannerQuestionAnswer, PlannerWorker } from "./plannerWorker.js";
+import type { PlannerQuestionAnswer, PlannerRequest, PlannerWorker } from "./plannerWorker.js";
 import type { PlanRepository } from "./planRepository.js";
 import {
   DEFAULT_PLAN_BUDGET,
@@ -550,7 +550,7 @@ export class PlanningService {
    * digest from live state — this service never supplies the binding it is
    * about to be judged against.
    */
-  async approve(planId: string, actor: Actor, authorization: TrustedHumanToken | undefined, note?: string): Promise<Plan> {
+  async approve(planId: string, actor: Actor, authorization: TrustedHumanToken | undefined, note?: string, options: { readonly deferDrive?: boolean } = {}): Promise<Plan> {
     this.requireTrustedHuman(actor, authorization, `approve plan ${planId}`);
 
     const plan = await this.requirePlan(planId);
@@ -599,6 +599,7 @@ export class PlanningService {
       }
     }
     this.log(`[plan ${planId}] revision ${revision.revision} approved by ${actor.displayName}`);
+    if (options.deferDrive === true) return this.status(planId);
     return this.drive(planId);
   }
 
@@ -894,7 +895,7 @@ export class PlanningService {
     let status: "SUCCEEDED" | "FAILED" = "FAILED";
     let summary = "";
     try {
-      const outcome = await this.planner.plan({
+      const plannerRequest = {
         planId: claimed.id,
         revision: revisionNumber,
         attempt,
@@ -906,7 +907,11 @@ export class PlanningService {
         projectRules: this.projectRules,
         outputContract: PLANNER_OUTPUT_CONTRACT,
         ...(previousRejection === undefined ? {} : { previousRejection }),
-      });
+        // Private dispatch metadata. The CLI adapter excludes this field
+        // from prompt content and binds it into the admission receipt.
+        dispatchIdentity: { ownerId: action.ownerId, maxCalls: claimed.budget.maxPlannerAttempts },
+      } as PlannerRequest & { readonly dispatchIdentity: { readonly ownerId: string; readonly maxCalls: number } };
+      const outcome = await this.planner.plan(plannerRequest);
       status = outcome.status;
       rawOutput = outcome.rawOutput;
       summary = outcome.summary;

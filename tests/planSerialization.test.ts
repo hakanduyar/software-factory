@@ -889,3 +889,25 @@ describe("nullable author timeout (no total deadline)", () => {
     assert.equal(new Set(variants).size, variants.length);
   });
 });
+
+describe("approved launch config persistence",()=>{
+  it("roundtrips exact fields and refuses post-approval executable/settings removal",()=>{
+    const base=basePlan();const worker={tool:"claude-code",model:"sonnet",executable:process.execPath,settingsOverride:{remoteControlAtStartup:false as const}};
+    const plan=executingPlan({planner:worker,execution:{...base.execution,implementer:worker}});
+    const parsed=parsePlan(encodePlan(plan),columnsOf(plan));
+    assert.deepEqual(parsed.planner,worker);assert.deepEqual(parsed.execution.implementer,worker);
+    for(const field of ["executable","settingsOverride"]){
+      const tampered=JSON.parse(encodePlan(plan));delete tampered.execution.implementer[field];
+      assertRefused(JSON.stringify(tampered),columnsOf(plan),/digest/i);
+    }
+    const {settingsOverride: _omitted, ...withoutSettings}=worker;
+    const noSettings={...plan,planner:withoutSettings};
+    assert.notEqual(approvalDigestOfPlan(noSettings,REV1),plan.approvedDigest);
+  });
+  it("rejects malformed persisted launch fields as corruption",()=>{
+    for(const fields of [{executable:"relative"},{settingsOverride:{remoteControlAtStartup:true}},{settingsOverride:{remoteControlAtStartup:false,extra:1}}]){
+      const plan=basePlan();const row=JSON.parse(encodePlan(plan));Object.assign(row.execution.implementer,{tool:"claude-code",...fields});
+      assert.throws(()=>parsePlan(JSON.stringify(row),columnsOf(plan)),PersistenceCorruptionError);
+    }
+  });
+});

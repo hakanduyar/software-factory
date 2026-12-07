@@ -18,6 +18,9 @@
  */
 
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
 import { createCliResourceProbe } from "../src/adapters/supervision/cliResourceProbe.js";
@@ -265,10 +268,25 @@ describe("TASK-006 F-4: probe output from a failed process is not trusted", () =
 
   it("refuses healthy-looking Codex JSON printed by a non-zero exit", async () => {
     const probe = createCliResourceProbe({
-      processRunner: runnerReturning({
-        exitCode: 9,
-        stdout: JSON.stringify({ checks: { "auth.credentials": { status: "ok" } } }),
-      }),
+      processRunner: runnerReturning({}),
+      codexStatusTransport: {
+        run: async () => ({
+          terminationReason: "EXITED",
+          exitCode: 9,
+          signal: null,
+          stdout: JSON.stringify({
+            account: { type: "chatgpt", planType: "pro" },
+            requiresOpenaiAuth: true,
+            limits: { planType: "pro", primary: { usedPercent: 1 }, secondary: null, credits: { hasCredits: false, unlimited: false } },
+          }),
+          stderr: "",
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          startedAt: 0,
+          finishedAt: 1,
+          durationMs: 1,
+        }),
+      },
       claudeExecutable: "/usr/bin/true",
       codexExecutable: "/usr/bin/true",
       cwd: "/tmp",
@@ -317,6 +335,128 @@ describe("TASK-006 F-7: a probe cannot be redirected by PATH", () => {
         }),
       ValidationError,
     );
+  });
+
+  it("resolves an omitted Claude CLI from PATH once, at construction", { skip: process.platform === "win32" }, async () => {
+    const savedPath = process.env.PATH;
+    const dirA = mkdtempSync(join(tmpdir(), "probe-path-a-"));
+    const dirB = mkdtempSync(join(tmpdir(), "probe-path-b-"));
+    try {
+      for (const dir of [dirA, dirB]) {
+        const file = join(dir, "claude");
+        writeFileSync(file, "#!/bin/sh\nexit 0\n");
+        chmodSync(file, 0o755);
+      }
+      process.env.PATH = dirA;
+      const seen: string[] = [];
+      const probe = createCliResourceProbe({
+        processRunner: {
+          run: async ({ executable }) => {
+            seen.push(executable);
+            return {
+              terminationReason: "EXITED",
+              exitCode: 0,
+              signal: null,
+              stdout: JSON.stringify({ loggedIn: true }),
+              stderr: "",
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              startedAt: 0,
+              finishedAt: 1,
+              durationMs: 1,
+            };
+          },
+        },
+        cwd: "/tmp",
+      });
+      process.env.PATH = dirB;
+      await probe.probe("claude-code", "opus");
+      assert.deepEqual(seen, [join(dirA, "claude")]);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("probes an explicitly configured Claude CLI without requiring Codex on PATH", async () => {
+    const savedPath = process.env.PATH;
+    try {
+      process.env.PATH = "";
+      const probe = createCliResourceProbe({
+        processRunner: {
+          run: async () => ({
+            terminationReason: "EXITED",
+            exitCode: 0,
+            signal: null,
+            stdout: JSON.stringify({ loggedIn: true }),
+            stderr: "",
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            startedAt: 0,
+            finishedAt: 1,
+            durationMs: 1,
+          }),
+        },
+        claudeExecutable: "/usr/bin/true",
+        cwd: "/tmp",
+      });
+      assert.equal((await probe.probe("claude-code", "opus")).state, "AVAILABLE");
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+    }
+  });
+
+  it("probes an explicitly configured Codex CLI without requiring Claude on PATH", async () => {
+    const savedPath = process.env.PATH;
+    try {
+      process.env.PATH = "";
+      const seen: string[] = [];
+      const probe = createCliResourceProbe({
+        processRunner: { run: async () => { throw new Error("Claude process runner must not be used"); } },
+        codexStatusTransport: {
+          run: async ({ executable }) => {
+            seen.push(executable);
+            return {
+              terminationReason: "EXITED",
+              exitCode: 9,
+              signal: null,
+              stdout: "",
+              stderr: "",
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              startedAt: 0,
+              finishedAt: 1,
+              durationMs: 1,
+            };
+          },
+        },
+        codexExecutable: "/usr/bin/true",
+        cwd: "/tmp",
+      });
+      assert.equal((await probe.probe("codex-cli", "gpt-5.6-luna")).state, "UNKNOWN_FAILURE");
+      assert.deepEqual(seen, ["/usr/bin/true"]);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+    }
+  });
+
+  it("fails closed when the selected Claude CLI cannot be resolved", async () => {
+    const savedPath = process.env.PATH;
+    try {
+      process.env.PATH = "";
+      const probe = createCliResourceProbe({
+        processRunner: { run: async () => { throw new Error("must not reach process runner"); } },
+        cwd: "/tmp",
+      });
+      await assert.rejects(probe.probe("claude-code", "opus"), ValidationError);
+    } finally {
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+    }
   });
 });
 

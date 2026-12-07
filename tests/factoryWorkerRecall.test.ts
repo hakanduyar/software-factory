@@ -20,6 +20,7 @@ import {
   AGENT, HUMAN, authorize, newFactory, seedWorkItem, toImplementing, toWaitingForHuman,
 } from "./support/factoryFixtures.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(cleanupTempWorkspaces);
 
@@ -77,6 +78,7 @@ async function setup() {
       return { argv: [], effortApplication: { applied: false } };
     },
     interpretOutput: () => ({ finalMessage: "ok" }),
+    admit: ALWAYS_ADMIT,
   });
   t.factory.registerWorker(worker);
   return { ...t, source, target, note, worker, prompts, runningAtExecute, workspace };

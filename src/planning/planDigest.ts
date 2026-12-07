@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig } from "../adapters/workers/workerLaunchConfig.js";
 /**
  * The immutable identity of "the exact plan content a human approved".
  *
@@ -135,11 +136,14 @@ function optAuthorTimeout(value: number | null | undefined): string {
 }
 
 function canonicalWorkerConfig(config: PlannerConfig): string {
+  const launch = parseWorkerLaunchConfig(config);
   return [
     `tool:${seg(config.tool)}`,
     `model:${seg(config.model)}`,
     `effort:${optSeg(config.effort)}`,
     `timeoutMs:${optAuthorTimeout(config.timeoutMs)}`,
+    ...(launch.executable === undefined ? [] : [`executable:${seg(launch.executable)}`]),
+    ...(launch.settingsOverride === undefined ? [] : [`settingsOverride:${seg(JSON.stringify(launch.settingsOverride))}`]),
   ].join(",");
 }
 

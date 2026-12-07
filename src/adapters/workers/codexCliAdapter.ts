@@ -31,6 +31,7 @@ import { createCliWorker } from "./cliWorker.js";
 import { DEFAULT_WORKER_ENVIRONMENT_POLICY, type EnvironmentPolicy } from "./environmentPolicy.js";
 import { normalizeAuthorTimeoutMs, type EffortApplication } from "./workerModelConfig.js";
 import type { Workspace } from "./workspace.js";
+import type { DispatchAdmitter } from "../../supervision/modelDispatchAdmission.js";
 
 export interface CodexCliWorkerOptions {
   readonly id?: string;
@@ -44,6 +45,8 @@ export interface CodexCliWorkerOptions {
   readonly processRunner: ProcessRunner;
   readonly environmentPolicy?: EnvironmentPolicy;
   readonly roles?: readonly FactoryRole[];
+  /** Forwarded to createCliWorker; omitted means every dispatch is refused (DENY_ALL_DISPATCH). */
+  readonly admit?: DispatchAdmitter;
 }
 
 export function sandboxForRole(role: FactoryRole): "read-only" | "workspace-write" {
@@ -105,14 +108,27 @@ export function extractCodexFinalMessage(stdout: string): string | undefined {
 }
 
 /** Pure argv-building: no I/O, directly unit-testable without spawning anything. */
-export function buildCodexInvocation(args: BuildInvocationArgs): CliInvocationPlan {
+export function codexWorkspaceArgument(root: string, executable: string | undefined, hostPlatform: NodeJS.Platform): string {
+  // Windows executables launched through conventional WSL drive mounts do not
+  // understand /mnt/d/... in argv. Only the child-facing -C changes; the host
+  // runner still uses the original Linux cwd and the same sandbox permissions.
+  if (hostPlatform !== "linux" || executable === undefined || !/^\/mnt\/[a-z]\/.*\.exe$/i.test(executable)) return root;
+  const drivePath = /^\/mnt\/([a-z])\/(.*)$/i.exec(root);
+  return drivePath === null ? root : `${drivePath[1]!.toUpperCase()}:/${drivePath[2]!}`;
+}
+
+export function buildCodexInvocation(
+  args: BuildInvocationArgs,
+  executable?: string,
+  hostPlatform: NodeJS.Platform = process.platform,
+): CliInvocationPlan {
   const { request, prompt, workspace, model, effort } = args;
   const { argv: effortArgv, application } = resolveCodexEffort(effort);
   const argv: string[] = [
     "exec",
     "--json",
     "-C",
-    workspace.root,
+    codexWorkspaceArgument(workspace.root, executable, hostPlatform),
     "-m",
     model,
     ...effortArgv,
@@ -142,7 +158,8 @@ export function createCodexCliWorker(options: CodexCliWorkerOptions): Worker {
     workspace: options.workspace,
     processRunner: options.processRunner,
     environmentPolicy: options.environmentPolicy ?? DEFAULT_WORKER_ENVIRONMENT_POLICY,
-    buildInvocation: buildCodexInvocation,
+    buildInvocation: (args) => buildCodexInvocation(args, executable),
     interpretOutput: interpretCodexOutput,
+    ...(options.admit === undefined ? {} : { admit: options.admit }),
   });
 }

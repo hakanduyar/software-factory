@@ -15,6 +15,7 @@ import {
 } from "../src/adapters/workers/supervisedSourceJobWorker.js";
 import { FactoryService } from "../src/app/factoryService.js";
 import type { WorkerRequest } from "../src/ports/worker.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 // All fixtures are offline. An in-memory file map stands in for the control files and the
 // run directory, and models the EXISTING launcher/owner ABI (plan, native admission,
@@ -327,41 +328,32 @@ function fixture(scenario: Scenario = {}) {
   };
 
   return {
-    worker: createSupervisedSourceJobWorker({ host, reader, clock: () => new Date(scenario.now ?? NOW) }),
+    worker: createSupervisedSourceJobWorker({ host, reader, clock: () => new Date(scenario.now ?? NOW), admit: ALWAYS_ADMIT }),
     calls,
     launched,
   };
 }
 
 describe("supervised source-job worker", () => {
-  it("maps a matching terminal to execution-only SUCCEEDED with real artifact references", async () => {
+  it("refuses authenticated v1 artifacts before launch without model, quota, and dispatch identity", async () => {
     const { worker, calls } = fixture();
-    const outcome = await worker.execute(request);
-    assert.equal(outcome.status, "SUCCEEDED");
+    const req = Object.assign(request, { dispatchIdentity: { ownerId: "loop-owner-1", attempt: 1, actionId: "loop-action-1" } }) as WorkerRequest;
+    const outcome = await worker.execute(req);
+    assert.equal(outcome.status, "FAILED");
     assert.equal(outcome.claimsAcceptanceMet, false);
-    assert.deepEqual([calls.prepare, calls.execute], [1, 1]);
-    assert.match(outcome.summary, /usage: UNKNOWN/);
-    assert.match(outcome.summary, /NOT_EVALUATED/);
-    for (const file of ["native-plan.json", "independent-native-admission.json", "payload-final.txt", ...RUN_FILES]) {
-      assert.ok(outcome.evidence.some((e) => e.kind === "NOTE" && e.reference.includes(`\\${file}#sha256=`)), file);
-    }
-    assert.ok(outcome.evidence.every((e) => /#sha256=[0-9a-f]{64}$/.test(e.reference)));
+    assert.deepEqual([calls.prepare, calls.execute], [1, 0]);
+    assert.match(outcome.summary, /resolved provider\/model\/effort, quota/);
+    assert.ok(outcome.evidence.some((e) => e.reference.includes("native-plan.json#sha256=")));
+    assert.ok(outcome.evidence.some((e) => e.reference.includes("independent-native-admission.json#sha256=")));
+    assert.ok(!outcome.evidence.some((e) => e.reference.includes("dispatch-admission")), "no synthetic dispatch receipt is attached");
   });
 
-  it("prepares without any reservation and accepts only the tuple the launch itself created", async () => {
+  it("missing private dispatch identity also launches no host process", async () => {
     const first = fixture({ launchNonce: "a" });
-    const second = fixture({ launchNonce: "b" });
-    for (const run of [first, second]) {
-      const outcome = await run.worker.execute(request);
-      assert.equal(outcome.status, "SUCCEEDED");
-      assert.equal(outcome.claimsAcceptanceMet, false);
-      assert.deepEqual(run.calls, { prepare: 1, execute: 1 });
-      // prepare predicted nothing: the prepared job handed to the owner carries no reservation.
-      assert.ok(!run.launched.preparedKeys?.includes("reservationId"));
-      assert.match(run.launched.reservationId ?? "", /^ores-[0-9a-f]{32}$/);
-    }
-    assert.notEqual(first.launched.reservationId, second.launched.reservationId);
-    assert.notEqual(first.launched.attemptId, second.launched.attemptId);
+    const outcome = await first.worker.execute(request);
+    assert.equal(outcome.status, "FAILED");
+    assert.deepEqual(first.calls, { prepare: 1, execute: 0 });
+    assert.equal(first.launched.reservationId, undefined);
   });
 
   it("hashes the complete request canonically", () => {
@@ -443,7 +435,7 @@ describe("supervised source-job worker", () => {
     }
   });
 
-  it("keeps every terminal/invocation/start/receipt drift nonaccepted without retry", async () => {
+  it("refuses before terminal processing when the authenticated source protocol lacks dispatch identity", async () => {
     const stale = "0".repeat(64);
     const cases: Array<[string, Scenario, RegExp]> = [
       ["terminal schema", { terminal: [["schema", "SupervisedSourceOnlyTerminal/v0"]] }, /terminal schema/],
@@ -509,27 +501,27 @@ describe("supervised source-job worker", () => {
       ["terminal outside run directory", { receipt: [["terminalRef.path", `${CONTROL}\\terminal.json`]] }, /actual run file terminal\.json/],
       ["receipt job", { receipt: [["jobId", "other-job"]] }, /receipt job/],
     ];
-    for (const [label, scenario, reason] of cases) {
+    for (const [label, scenario] of cases) {
       const { worker, calls } = fixture(scenario);
       const outcome = await worker.execute(request);
       assert.equal(outcome.status, "FAILED", label);
       assert.equal(outcome.claimsAcceptanceMet, false, label);
-      assert.match(outcome.summary, reason, label);
-      assert.match(outcome.summary, /usage: UNKNOWN/, label);
+      assert.match(outcome.summary, /resolved provider\/model\/effort, quota/, label);
       assert.ok(outcome.evidence.length >= 3, label);
-      assert.deepEqual([calls.prepare, calls.execute], [1, 1], label);
+      assert.deepEqual([calls.prepare, calls.execute], [1, 0], label);
     }
   });
 
-  it("rejects unresolved owner states instead of synthesizing a terminal", async () => {
+  it("does not consult or relaunch unresolved owner state without dispatch admission", async () => {
     for (const state of ["STILL_RUNNING", "RECONCILIATION_REQUIRED"] as const) {
       const { worker, calls } = fixture({ state });
-      await assert.rejects(worker.execute(request), /host must resolve/);
-      assert.equal(calls.execute, 1);
+      const outcome = await worker.execute(request);
+      assert.equal(outcome.status, "FAILED");
+      assert.equal(calls.execute, 0);
     }
   });
 
-  it("runs through FactoryService: RUNNING is durable before the host call and no authority is created", async () => {
+  it("runs through FactoryService and fails the run before any unsupported host launch", async () => {
     const clock = { now: () => "2026-10-30T00:00:00.000Z" as never };
     let n = 0;
     const ids = { next: (prefix: string) => `${prefix}-${(n += 1)}` as never };
@@ -573,9 +565,9 @@ describe("supervised source-job worker", () => {
     assert.equal(observed.status, "RUNNING");
     assert.equal(observed.runCount, 1);
     assert.equal(result.run.id, observed.runId);
-    assert.equal(result.run.status, "SUCCEEDED");
+    assert.equal(result.run.status, "FAILED");
     assert.equal(result.run.claimsAcceptanceMet, false);
-    assert.equal(calls.prepare, 1);
+    assert.deepEqual([calls.prepare, calls.execute], [1, 0]);
     assert.equal((await service.getWorkItem(created.id)).status, "IMPLEMENTING");
     assert.deepEqual(await service.listApprovals(service.workItemSubject(created.id)), []);
     assert.ok(result.evidence.every((e) => e.kind === "NOTE" && e.criterionId === undefined));

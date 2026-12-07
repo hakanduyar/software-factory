@@ -1,3 +1,4 @@
+import { parseWorkerLaunchConfig } from "../adapters/workers/workerLaunchConfig.js";
 /**
  * `sf loop start|status|resume|cancel` — CLI surface for the TASK-004
  * autonomous engineering loop. Wires the durable SQLite `FactoryStore`
@@ -17,6 +18,8 @@ import { createSqliteLoopRepository, type SqliteLoopRepository } from "../adapte
 import { createNodeProcessRunner } from "../adapters/process/nodeProcessRunner.js";
 import { createLocalHumanIdentityGate } from "../adapters/security/localHumanIdentityGate.js";
 import { createLocalWorkerRegistry } from "../adapters/security/localWorkerRegistry.js";
+import { createCliResourceProbe } from "../adapters/supervision/cliResourceProbe.js";
+import { createProductionDispatchAdmitter } from "../adapters/supervision/productionDispatchAdmitter.js";
 import { resolveWorkspace } from "../adapters/workers/workspace.js";
 import { createSqliteStore, type SqliteFactoryStore } from "../adapters/sqlite/sqliteStore.js";
 import { FactoryService } from "../app/factoryService.js";
@@ -35,6 +38,8 @@ import type { ProcessRunner } from "../ports/processRunner.js";
 
 const DEFAULT_FACTORY_DB_PATH = ".factory-data/factory.db";
 const DEFAULT_LOOPS_DB_PATH = ".factory-data/loops.db";
+/** Matches approvedPlanQueue.ts's own eligibility freshness window; this re-probes immediately before each real dispatch. */
+const MAX_DISPATCH_ELIGIBILITY_AGE_MS = 5_000;
 /** Fixture-scale credential, same posture as sf demo:persistent's: never a real secret (C6). */
 const CLI_CREDENTIAL = "sf-loop-local-operator-secret";
 
@@ -192,6 +197,8 @@ function loadLoopConfig(configPath: string): LoopCliConfig {
 
   const implementer = row.implementer as LoopWorkerConfig | undefined;
   const reviewer = row.reviewer as LoopWorkerConfig | undefined;
+  if (implementer !== undefined) parseWorkerLaunchConfig(implementer);
+  if (reviewer !== undefined) parseWorkerLaunchConfig(reviewer);
   const verificationCommands = row.verificationCommands === undefined ? undefined : validateVerificationCommands(row.verificationCommands);
   const budget = row.budget as Partial<LoopBudget> | undefined;
   // Present-but-wrong (null, array, malformed) refuses; only an absent key means "no selection".
@@ -242,12 +249,17 @@ function openStores(options: LoopCliOptions): OpenStores {
     identityGate: createLocalHumanIdentityGate({ credential: CLI_CREDENTIAL, clock: systemClock }),
     workerRegistry: createLocalWorkerRegistry(systemClock),
   });
+  const processRunner = options.processRunner ?? createNodeProcessRunner();
   const service = new EngineeringLoopService({
     factory,
     loops,
     clock: systemClock,
     ids: createRandomIdGenerator(),
-    processRunner: options.processRunner ?? createNodeProcessRunner(),
+    processRunner,
+    admitDispatch: createProductionDispatchAdmitter({
+      probe: createCliResourceProbe({ processRunner, cwd: process.cwd() }),
+      maxEligibilityAgeMs: MAX_DISPATCH_ELIGIBILITY_AGE_MS,
+    }),
     ...(options.log === undefined ? {} : { log: options.log }),
   });
   return { store, loops, factory, service };

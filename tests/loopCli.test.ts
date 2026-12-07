@@ -112,3 +112,10 @@ describe("sf loop status|resume|cancel — not-found handling", () => {
     await assert.rejects(runLoopCancel("loop-does-not-exist", dbOptions()), { code: "NOT_FOUND" });
   });
 });
+
+it("rejects unsafe persisted launch fields at loop CLI admission",async()=>{
+ for(const extra of [{executable:"relative"},{settingsOverride:{remoteControlAtStartup:true}}]){
+ const config=writeConfig({workspace:createTempWorkspace(),taskInstructions:"do",implementer:{tool:"claude-code",model:"m",...extra}});
+ await assert.rejects(runLoopStart("wi-missing",config,dbOptions()),/executable|settingsOverride/);
+ }
+});

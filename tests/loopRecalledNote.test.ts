@@ -32,6 +32,7 @@ import {
   AGENT, HUMAN, authorize, cleanupTempDbs, newFactory, seedWorkItem, tempDbPath, toReady, toWaitingForHuman,
 } from "./support/factoryFixtures.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 const owned: string[] = [];
 after(async () => {
@@ -102,6 +103,7 @@ function rig(fx: Fixture, loops: LoopRepository, reviewMessage = PASS_MESSAGE): 
         return { argv: [], effortApplication: { applied: false } };
       },
       interpretOutput: () => ({ finalMessage: message }),
+      admit: ALWAYS_ADMIT,
     });
   const factory = new Proxy(fx.factory, {
     get(target, prop, receiver) {

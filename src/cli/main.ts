@@ -35,7 +35,7 @@ Usage:
   sf plan status <plan-id>   Show plan phase/revision/progress (read-only, no secrets)
   sf plan answer <plan-id> --answers <path>
                       Answer the plan's blocking clarification questions
-  sf plan approve <plan-id>  Approve the current plan revision (trusted human)
+  sf plan approve <plan-id> [--defer-drive]  Approve; optionally queue without executing (trusted human)
   sf plan reject <plan-id> [--note <text>]
                       Reject the current plan revision (trusted human)
   sf plan resume <plan-id>   Resume planning/materialization/dispatch after a restart
@@ -350,6 +350,10 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     case "plan": {
       const sub = argv[1];
+      if (argv.includes("--defer-drive") && sub !== "approve") {
+        console.error("--defer-drive is only valid for plan approve");
+        return 1;
+      }
       const { runPlanStart, runPlanStatus, runPlanAnswer, runPlanApprove, runPlanReject, runPlanResume, runPlanCancel } =
         await import("./plan.js");
       const log = (line: string): void => console.log(line);
@@ -388,7 +392,7 @@ async function main(argv: readonly string[]): Promise<number> {
           sub === "status"
             ? await runPlanStatus(planId, { log })
             : sub === "approve"
-              ? await runPlanApprove(planId, { log })
+              ? await runPlanApprove(planId, { log, deferDrive: argv.includes("--defer-drive") })
               : sub === "reject"
                 ? await runPlanReject(planId, flag("--note"), { log })
                 : sub === "resume"

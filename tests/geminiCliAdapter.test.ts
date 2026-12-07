@@ -18,6 +18,7 @@ import { ValidationError } from "../src/domain/errors.js";
 import type { ProcessRequest, ProcessResult, ProcessRunner } from "../src/ports/processRunner.js";
 import type { WorkerRequest } from "../src/ports/worker.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(cleanupTempWorkspaces);
 
@@ -139,6 +140,7 @@ describe("geminiCliAdapter: createGeminiCliWorker", () => {
       processRunner: runner,
       timeoutMs: null,
       effort: "high",
+      admit: ALWAYS_ADMIT,
     });
     assert.deepEqual([...worker.capabilities.roles], ["REVIEWER"]);
     const outcome = await worker.execute(request());
@@ -161,7 +163,7 @@ describe("geminiCliAdapter: createGeminiCliWorker", () => {
 
   it("honours an executable override", async () => {
     const { runner, calls } = stubRunner(result());
-    const worker = createGeminiCliWorker({ executable: "stub-gemini", model: MODEL, roles: ["ANALYST"], workspace: workspace(), processRunner: runner });
+    const worker = createGeminiCliWorker({ executable: "stub-gemini", model: MODEL, roles: ["ANALYST"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
     await worker.execute(request());
     assert.equal(calls[0]!.executable, "stub-gemini");
   });
@@ -169,7 +171,7 @@ describe("geminiCliAdapter: createGeminiCliWorker", () => {
   it("redacts secrets in informational text", async () => {
     const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
     const { runner } = stubRunner(json({ response: `token ${secret}` }));
-    const worker = createGeminiCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner });
+    const worker = createGeminiCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
     const outcome = await worker.execute(request());
     assert.ok(!JSON.stringify(outcome).includes(secret));
     assert.equal(outcome.claimsAcceptanceMet, false);
@@ -198,7 +200,7 @@ describe("geminiCliAdapter: createGeminiCliWorker", () => {
     ];
     for (const [pr, expected] of cases) {
       const { runner } = stubRunner(pr);
-      const worker = createGeminiCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner });
+      const worker = createGeminiCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
       const outcome = await worker.execute(request());
       assert.equal(outcome.status, expected, JSON.stringify(pr));
       assert.equal(outcome.claimsAcceptanceMet, false);
@@ -214,7 +216,7 @@ describe("createGeminiCliWorker: finite author timeout refusal", () => {
       /must be null/,
     );
     assert.equal(calls.length, 0);
-    await createGeminiCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner }).execute(request());
+    await createGeminiCliWorker({ model: MODEL, roles: ["REVIEWER"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT }).execute(request());
     assert.equal(calls.length, 1);
     assert.equal(calls[0]!.timeoutMs, null);
   });

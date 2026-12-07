@@ -1,3 +1,4 @@
+import type { WorkerLaunchConfig } from "../adapters/workers/workerLaunchConfig.js";
 /**
  * TASK-005 durable planner — persisted state types.
  *
@@ -104,7 +105,7 @@ export const DEFAULT_PLAN_BUDGET: PlanBudget = {
 };
 
 /** Provider-neutral planner configuration (C9): no vendor name appears in the planning layer. */
-export interface PlannerConfig {
+export interface PlannerConfig extends WorkerLaunchConfig {
   readonly tool: string;
   readonly model: string;
   readonly effort?: string;
