@@ -25,6 +25,7 @@ import { resolveWorkspace } from "../src/adapters/workers/workspace.js";
 import { cleanupTempDbs, newSqliteFactory, seedWorkItem, tempDbPath, toImplementing } from "./support/factoryFixtures.js";
 import { fakeCliPath } from "./support/fakeCli.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(() => {
   cleanupTempDbs();
@@ -48,6 +49,7 @@ describe("worker output redaction: Run.summary must never carry unredacted worke
       workspace,
       processRunner: runner,
       environmentPolicy: { allowedVars: ["PATH"], extraVars: { FAKE_CODEX_MESSAGE: SYNTHETIC_SECRET } },
+      admit: ALWAYS_ADMIT,
     });
     built.factory.registerWorker(worker, ["IMPLEMENTER"]);
 
@@ -107,6 +109,7 @@ describe("worker output redaction: Run.summary must never carry unredacted worke
       workspace,
       processRunner: runner,
       environmentPolicy: { allowedVars: ["PATH"], extraVars: { FAKE_CODEX_MESSAGE: "All 12 tests passed, no issues found." } },
+      admit: ALWAYS_ADMIT,
     });
     factory.registerWorker(worker, ["IMPLEMENTER"]);
 

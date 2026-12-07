@@ -27,6 +27,7 @@ import { createCliWorker } from "./cliWorker.js";
 import { DEFAULT_WORKER_ENVIRONMENT_POLICY, type EnvironmentPolicy } from "./environmentPolicy.js";
 import { normalizeAuthorTimeoutMs, type EffortApplication } from "./workerModelConfig.js";
 import type { Workspace } from "./workspace.js";
+import type { DispatchAdmitter } from "../../supervision/modelDispatchAdmission.js";
 
 export interface GeminiCliWorkerOptions {
   readonly id?: string;
@@ -42,6 +43,8 @@ export interface GeminiCliWorkerOptions {
   readonly environmentPolicy?: EnvironmentPolicy;
   /** Required and non-empty: declared roles are preserved exactly. */
   readonly roles: readonly FactoryRole[];
+  /** Forwarded to createCliWorker; omitted means every dispatch is refused (DENY_ALL_DISPATCH). */
+  readonly admit?: DispatchAdmitter;
 }
 
 /** Returns a refusal reason, or undefined when the model string is acceptable. */
@@ -130,5 +133,6 @@ export function createGeminiCliWorker(options: GeminiCliWorkerOptions): Worker {
     environmentPolicy: options.environmentPolicy ?? DEFAULT_WORKER_ENVIRONMENT_POLICY,
     buildInvocation: buildGeminiInvocation,
     interpretOutput: interpretGeminiOutput,
+    ...(options.admit === undefined ? {} : { admit: options.admit }),
   });
 }

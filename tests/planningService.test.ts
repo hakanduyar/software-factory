@@ -21,6 +21,7 @@ import { planSubject } from "../src/domain/approval.js";
 import { ApprovalIntegrityError, HumanIdentityError, ValidationError } from "../src/domain/errors.js";
 import { approvalDigestOfPlan } from "../src/planning/planDigest.js";
 import type { Plan } from "../src/planning/planTypes.js";
+import type { PlannerRequest, PlannerWorker } from "../src/planning/plannerWorker.js";
 import { renderPlannerResponse } from "../src/planning/scriptedPlannerWorkers.js";
 import {
   approvedPlan,
@@ -46,6 +47,32 @@ import {
 // =====================================================================
 
 describe("TASK-005 AC-1: intent and generated plans carry no authority", () => {
+  it("passes the persisted planner owner and attempt as private dispatch metadata", async () => {
+    let observed: (PlannerRequest & { readonly dispatchIdentity?: { readonly ownerId?: string; readonly maxCalls?: number } }) | undefined;
+    let persistedOwnerAtDispatch: string | undefined;
+    let persistedAttemptAtDispatch: number | undefined;
+    let persistedBudgetAtDispatch: number | undefined;
+    let context: TestPlanning;
+    const planner: PlannerWorker = {
+      id: "capture-planner",
+      async plan(request) {
+        observed = request as typeof observed;
+        const persisted = await context.plans.findById(request.planId);
+        persistedOwnerAtDispatch = persisted?.plannerAction?.ownerId;
+        persistedAttemptAtDispatch = persisted?.plannerAction?.attempt;
+        persistedBudgetAtDispatch = persisted?.budget.maxPlannerAttempts;
+        return { status: "SUCCEEDED", rawOutput: simplePlanResponse(), summary: "captured" };
+      },
+    };
+    context = await newPlanning({ planner });
+    await planAtReview(context);
+
+    assert.ok(observed?.dispatchIdentity?.ownerId);
+    assert.equal(observed.dispatchIdentity.ownerId, persistedOwnerAtDispatch);
+    assert.equal(observed.attempt, persistedAttemptAtDispatch);
+    assert.equal(observed.dispatchIdentity.maxCalls, persistedBudgetAtDispatch);
+  });
+
   it("creates zero work items and zero loops before a human approves", async () => {
     const context = await newPlanning();
     const plan = await planAtReview(context);

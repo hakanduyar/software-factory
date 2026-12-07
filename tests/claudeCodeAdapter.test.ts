@@ -28,6 +28,7 @@ import type { ProcessResult } from "../src/ports/processRunner.js";
 import type { WorkerRequest } from "../src/ports/worker.js";
 import { fakeCliPath } from "./support/fakeCli.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(cleanupTempWorkspaces);
 
@@ -160,7 +161,7 @@ describe("claudeCodeAdapter: end-to-end execute() against a fake CLI matching th
 
   it("reports SUCCEEDED on a clean exit", async () => {
     const workspace = resolveWorkspace(createTempWorkspace());
-    const worker = createClaudeCodeWorker({ executable: fakeCliPath("fake-claude.mjs"), model: "m", workspace, processRunner: runner });
+    const worker = createClaudeCodeWorker({ executable: fakeCliPath("fake-claude.mjs"), model: "m", workspace, processRunner: runner, admit: ALWAYS_ADMIT });
     const outcome = await worker.execute(request());
     assert.equal(outcome.status, "SUCCEEDED");
     assert.equal(outcome.claimsAcceptanceMet, false);
@@ -174,6 +175,7 @@ describe("claudeCodeAdapter: end-to-end execute() against a fake CLI matching th
       workspace,
       processRunner: runner,
       environmentPolicy: { allowedVars: ["PATH"], extraVars: { FAKE_CLAUDE_MODE: "fail", FAKE_CLAUDE_MESSAGE: "PASS" } },
+      admit: ALWAYS_ADMIT,
     });
     const outcome = await worker.execute(request());
     assert.equal(outcome.status, "FAILED");
@@ -186,6 +188,7 @@ describe("claudeCodeAdapter: end-to-end execute() against a fake CLI matching th
       model: "m",
       workspace,
       processRunner: runner,
+      admit: ALWAYS_ADMIT,
     });
     const outcome = await worker.execute(request());
     assert.equal(outcome.status, "FAILED");
@@ -205,8 +208,8 @@ describe("claudeCodeAdapter: author timeout policy", () => {
     };
     assert.throws(() => createClaudeCodeWorker({ model: "m", workspace, processRunner: runner, timeoutMs: 300000 }), /must be null/);
     assert.equal(seen.length, 0);
-    await createClaudeCodeWorker({ model: "m", workspace, processRunner: runner }).execute(request());
-    await createClaudeCodeWorker({ model: "m", workspace, processRunner: runner, timeoutMs: null }).execute(request());
+    await createClaudeCodeWorker({ model: "m", workspace, processRunner: runner, admit: ALWAYS_ADMIT }).execute(request());
+    await createClaudeCodeWorker({ model: "m", workspace, processRunner: runner, timeoutMs: null, admit: ALWAYS_ADMIT }).execute(request());
     assert.deepEqual(seen, [null, null]);
   });
 });

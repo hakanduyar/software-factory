@@ -17,6 +17,7 @@ import { ValidationError } from "../src/domain/errors.js";
 import type { ProcessRequest, ProcessResult, ProcessRunner } from "../src/ports/processRunner.js";
 import type { WorkerRequest } from "../src/ports/worker.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(cleanupTempWorkspaces);
 
@@ -112,6 +113,7 @@ describe("ollamaCliAdapter: createOllamaCliWorker", () => {
       processRunner: runner,
       timeoutMs: null,
       effort: "high",
+      admit: ALWAYS_ADMIT,
     });
     assert.deepEqual([...worker.capabilities.roles], ["REVIEWER"]);
     const outcome = await worker.execute(request());
@@ -131,7 +133,7 @@ describe("ollamaCliAdapter: createOllamaCliWorker", () => {
 
   it("honours an executable override", async () => {
     const { runner, calls } = stubRunner(result());
-    const worker = createOllamaCliWorker({ executable: "stub-ollama", model: "m", roles: ["ANALYST"], workspace: workspace(), processRunner: runner });
+    const worker = createOllamaCliWorker({ executable: "stub-ollama", model: "m", roles: ["ANALYST"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
     await worker.execute(request());
     assert.equal(calls[0]!.executable, "stub-ollama");
   });
@@ -139,7 +141,7 @@ describe("ollamaCliAdapter: createOllamaCliWorker", () => {
   it("redacts secrets in informational text", async () => {
     const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
     const { runner } = stubRunner(result({ stdout: `token ${secret}` }));
-    const worker = createOllamaCliWorker({ model: "m", roles: ["REVIEWER"], workspace: workspace(), processRunner: runner });
+    const worker = createOllamaCliWorker({ model: "m", roles: ["REVIEWER"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
     const outcome = await worker.execute(request());
     assert.ok(!JSON.stringify(outcome).includes(secret));
   });
@@ -163,7 +165,7 @@ describe("ollamaCliAdapter: createOllamaCliWorker", () => {
     ];
     for (const [pr, expected] of cases) {
       const { runner } = stubRunner(pr);
-      const worker = createOllamaCliWorker({ model: "m", roles: ["REVIEWER"], workspace: workspace(), processRunner: runner });
+      const worker = createOllamaCliWorker({ model: "m", roles: ["REVIEWER"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT });
       const outcome = await worker.execute(request());
       assert.equal(outcome.status, expected);
       assert.equal(outcome.claimsAcceptanceMet, false);
@@ -179,7 +181,7 @@ describe("createOllamaCliWorker: finite author timeout refusal", () => {
       /must be null/,
     );
     assert.equal(calls.length, 0);
-    await createOllamaCliWorker({ model: "m", roles: ["REVIEWER"], workspace: workspace(), processRunner: runner }).execute(request());
+    await createOllamaCliWorker({ model: "m", roles: ["REVIEWER"], workspace: workspace(), processRunner: runner, admit: ALWAYS_ADMIT }).execute(request());
     assert.equal(calls.length, 1);
     assert.equal(calls[0]!.timeoutMs, null);
   });

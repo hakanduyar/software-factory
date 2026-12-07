@@ -28,6 +28,7 @@ import type { ProcessRequest, ProcessResult } from "../src/ports/processRunner.j
 import type { WorkerRequest } from "../src/ports/worker.js";
 import { fakeCliPath } from "./support/fakeCli.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(cleanupTempWorkspaces);
 
@@ -153,6 +154,7 @@ describe("codexCliAdapter: WSL Windows workspace argv", () => {
       workspace: { root, repositoryRoot: root },
       environmentPolicy: { allowedVars: [] },
       processRunner: { run: async (r) => { calls.push(r); return fakeProcessResult({}); } },
+      admit: ALWAYS_ADMIT,
     });
     await worker.execute(request());
     assert.equal(calls.length, 1);
@@ -189,7 +191,7 @@ describe("codexCliAdapter: end-to-end execute() against the fake CLI", () => {
 
   it("reports SUCCEEDED on a clean exit, with the reported message informational-only", async () => {
     const workspace = resolveWorkspace(createTempWorkspace());
-    const worker = createCodexCliWorker({ executable: fakeCliPath("fake-codex.mjs"), model: "m", workspace, processRunner: runner });
+    const worker = createCodexCliWorker({ executable: fakeCliPath("fake-codex.mjs"), model: "m", workspace, processRunner: runner, admit: ALWAYS_ADMIT });
     const outcome = await worker.execute(request());
     assert.equal(outcome.status, "SUCCEEDED");
     assert.equal(outcome.claimsAcceptanceMet, false);
@@ -204,6 +206,7 @@ describe("codexCliAdapter: end-to-end execute() against the fake CLI", () => {
       workspace,
       processRunner: runner,
       environmentPolicy: { allowedVars: ["PATH"], extraVars: { FAKE_CODEX_MESSAGE: "I failed" } },
+      admit: ALWAYS_ADMIT,
     });
     const outcome = await worker.execute(request());
     assert.equal(outcome.status, "SUCCEEDED");
@@ -217,6 +220,7 @@ describe("codexCliAdapter: end-to-end execute() against the fake CLI", () => {
       workspace,
       processRunner: runner,
       environmentPolicy: { allowedVars: ["PATH"], extraVars: { FAKE_CODEX_MODE: "fail", FAKE_CODEX_MESSAGE: "PASS" } },
+      admit: ALWAYS_ADMIT,
     });
     const outcome = await worker.execute(request());
     assert.equal(outcome.status, "FAILED");
@@ -245,8 +249,8 @@ describe("codexCliAdapter: end-to-end execute() against the fake CLI", () => {
         return { terminationReason: "EXITED", exitCode: 0, signal: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, startedAt: 0, finishedAt: 0, durationMs: 0 };
       },
     };
-    await createCodexCliWorker({ model: "m", workspace, processRunner: recording }).execute(request());
-    await createCodexCliWorker({ model: "m", workspace, processRunner: recording, timeoutMs: null }).execute(request());
+    await createCodexCliWorker({ model: "m", workspace, processRunner: recording, admit: ALWAYS_ADMIT }).execute(request());
+    await createCodexCliWorker({ model: "m", workspace, processRunner: recording, timeoutMs: null, admit: ALWAYS_ADMIT }).execute(request());
     assert.deepEqual(seen, [null, null]);
   });
 });

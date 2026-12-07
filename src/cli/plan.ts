@@ -35,6 +35,8 @@ import { createSqlitePlanRepository, type SqlitePlanRepository } from "../adapte
 import { createNodeProcessRunner } from "../adapters/process/nodeProcessRunner.js";
 import { createLocalHumanIdentityGate } from "../adapters/security/localHumanIdentityGate.js";
 import { createLocalWorkerRegistry } from "../adapters/security/localWorkerRegistry.js";
+import { createCliResourceProbe } from "../adapters/supervision/cliResourceProbe.js";
+import { createProductionDispatchAdmitter } from "../adapters/supervision/productionDispatchAdmitter.js";
 import { WORKER_TOOLS, type WorkerTool } from "../adapters/workers/workerModelConfig.js";
 import { resolveWorkspace } from "../adapters/workers/workspace.js";
 import { createSqliteStore, type SqliteFactoryStore } from "../adapters/sqlite/sqliteStore.js";
@@ -47,6 +49,7 @@ import type { LoopWorkerConfig, VerificationCommandConfig } from "../orchestrati
 import { PlanningService, createPlanBindingResolver, type SubmittedAnswer } from "../planning/planningService.js";
 import {
   toPlanStatusView,
+  DEFAULT_PLAN_BUDGET,
   type PlanBudget,
   type PlanExecutionConfig,
   type PlannerConfig,
@@ -59,6 +62,8 @@ const DEFAULT_LOOPS_DB_PATH = ".factory-data/loops.db";
 export const DEFAULT_PLANS_DB_PATH = ".factory-data/plans.db";
 /** Fixture-scale credential, same posture as `sf loop`'s: never a real secret (C6). */
 const CLI_CREDENTIAL = "sf-plan-local-operator-secret";
+/** Matches approvedPlanQueue.ts's own eligibility freshness window; this re-probes immediately before each real dispatch. */
+const MAX_DISPATCH_ELIGIBILITY_AGE_MS = 5_000;
 
 /**
  * Planner default follows docs/MODEL_ROUTING.md's Architect/Planner role
@@ -393,6 +398,14 @@ function openStores(
   plans: SqlitePlanRepository,
   planner: PlannerConfig,
   execution: PlanExecutionConfig,
+  /**
+   * The real, persisted `PlanBudget.maxPlannerAttempts` this plan runs
+   * under — the already-materialized `Plan.budget` everywhere except
+   * `sf plan start`, where no Plan exists yet and the caller merges the
+   * same `--config` `budget` fragment against `DEFAULT_PLAN_BUDGET` that
+   * `PlanningService.start` is about to persist. Never invented here.
+   */
+  plannerAttemptBudget: number,
 ): OpenStores {
   // Resolve every piece of trusted configuration BEFORE any database handle
   // exists, so a bad workspace path or an unknown tool fails loudly at setup
@@ -435,12 +448,18 @@ function openStores(
     workerRegistry: createLocalWorkerRegistry(systemClock),
     planBindingResolver,
   });
+  const processRunner = createNodeProcessRunner();
+  const admitDispatch = createProductionDispatchAdmitter({
+    probe: createCliResourceProbe({ processRunner, cwd: process.cwd() }),
+    maxEligibilityAgeMs: MAX_DISPATCH_ELIGIBILITY_AGE_MS,
+  });
   const loopService = new EngineeringLoopService({
     factory,
     loops,
     clock: systemClock,
     ids: createRandomIdGenerator(),
-    processRunner: createNodeProcessRunner(),
+    processRunner,
+    admitDispatch,
     ...(options.log === undefined ? {} : { log: options.log }),
   });
   const dispatcher = createEngineeringLoopDispatcher({
@@ -460,7 +479,9 @@ function openStores(
     ...(planner.effort === undefined ? {} : { effort: planner.effort }),
     ...(planner.timeoutMs === undefined ? {} : { timeoutMs: planner.timeoutMs }),
     workspace,
-    processRunner: createNodeProcessRunner(),
+    processRunner,
+    admitDispatch,
+    plannerAttemptBudget,
   });
   const service = new PlanningService({
     factory,
@@ -503,7 +524,8 @@ function openStores(
 function openWithConfig(options: PlanCliOptions, config: PlanCliConfig): OpenStores {
   const plans = openPlanRepository(options);
   try {
-    return openStores(options, plans, config.planner, config.execution);
+    const plannerAttemptBudget = { ...DEFAULT_PLAN_BUDGET, ...(config.budget ?? {}) }.maxPlannerAttempts;
+    return openStores(options, plans, config.planner, config.execution, plannerAttemptBudget);
   } catch (error) {
     plans.close();
     throw error;
@@ -523,7 +545,7 @@ async function openForStoredPlan(planId: string, options: PlanCliOptions): Promi
     if (plan === undefined) {
       throw new NotFoundError("Plan", planId);
     }
-    return openStores(options, plans, plan.planner, plan.execution);
+    return openStores(options, plans, plan.planner, plan.execution, plan.budget.maxPlannerAttempts);
   } catch (error) {
     // Nothing else is open yet on this path, so the plan store is ours to release.
     plans.close();

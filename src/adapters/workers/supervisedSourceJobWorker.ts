@@ -43,6 +43,14 @@ import { ValidationError } from "../../domain/errors.js";
 import type { EvidenceDraft } from "../../domain/evidence.js";
 import { deepFreeze } from "../../domain/freeze.js";
 import type { Worker, WorkerOutcome, WorkerRequest } from "../../ports/worker.js";
+import {
+  buildDispatchContext,
+  DENY_ALL_DISPATCH,
+  isGenuineDispatchReceipt,
+  type DispatchAdmitter,
+  type DispatchIdentity,
+  type DispatchAdmissionReceipt,
+} from "../../supervision/modelDispatchAdmission.js";
 
 export interface SourceJobArtifactRef {
   readonly path: string;
@@ -105,6 +113,13 @@ export interface SupervisedSourceJobWorkerOptions {
   readonly reader: SourceJobArtifactReader;
   /** Admission-expiry clock; defaults to the system clock. */
   readonly clock?: () => Date;
+  /**
+   * Reserved for the model-dispatch admission contract. The currently
+   * authenticated source-job v1 artifacts omit resolved resource/quota and
+   * Factory dispatch identity, so this worker refuses before executePrepared
+   * even when an admitter is supplied; the plan admission is not a substitute.
+   */
+  readonly admit?: DispatchAdmitter;
 }
 
 export interface FactoryWorkerRequestBinding {
@@ -311,6 +326,14 @@ interface Authenticated {
   /** Canonical JSON of the plan's arguments and full history. */
   readonly argumentsJson: string;
   readonly historyJson: string;
+  /** Absent in the current authenticated v1 protocol, which cannot authorize model dispatch. */
+  readonly modelDispatch?: {
+    readonly provider: string;
+    readonly model: string;
+    readonly effort?: string;
+    readonly quotaProven: true;
+    readonly identity: DispatchIdentity;
+  };
 }
 
 interface Pin {
@@ -494,6 +517,7 @@ async function mapTerminal(
   prepared: PreparedSourceJob,
   auth: Authenticated,
   receipt: SourceJobReceipt,
+  admissionReceipt: DispatchAdmissionReceipt,
 ): Promise<WorkerOutcome> {
   const reasons: string[] = [];
   const evidence: EvidenceDraft[] = [];
@@ -507,6 +531,11 @@ async function mapTerminal(
   note("binding plan", prepared.planRef);
   note("admission", prepared.admissionRef);
   note("payload", prepared.payloadRef);
+  evidence.push({
+    kind: "NOTE",
+    summary: JSON.stringify(admissionReceipt),
+    reference: `supervised-source-job://dispatch-admission/${prepared.jobId}`,
+  });
 
   // Only the launcher's actual run filenames inside the run directory can satisfy run evidence.
   const load = async (label: string, name: string, ref: unknown): Promise<Buffer | undefined> => {
@@ -686,13 +715,59 @@ export function createSupervisedSourceJobWorker(options: SupervisedSourceJobWork
         throw new ValidationError("authenticated plan facts changed before execution handoff");
       }
 
+      // SupervisedCodeSourceOnlyTask/v1 and its independent admission bind the
+      // plan, payload, task id and launcher, but contain no resolved provider,
+      // model, effort or quota evidence. `taskId` names work; it is NOT a model.
+      // The current artifacts also do not bind Factory's private dispatch
+      // owner/action/attempt identity. Do not manufacture a resource context or
+      // receipt from those unrelated identifiers: fail closed before the owner
+      // can reserve or launch anything. A future authenticated protocol must
+      // carry all of these fields before this host path can be admitted.
+      const dispatch = auth.modelDispatch;
+      if (dispatch === undefined || dispatch.quotaProven !== true) return {
+        status: "FAILED",
+        summary: bounded(
+          `supervised source job ${prepared.jobId} dispatch refused: authenticated artifacts lack resolved provider/model/effort, quota, and durable owner/action/attempt identity; host was not launched`,
+        ),
+        evidence: [
+          { kind: "NOTE", summary: "source-job dispatch refused before host launch: authenticated resource, quota, and durable dispatch identity are unavailable", reference: refText(prepared.planRef) },
+          { kind: "NOTE", summary: "independent source-only plan admission artifact; not a model-dispatch receipt", reference: refText(prepared.admissionRef) },
+          { kind: "NOTE", summary: "prepared source payload reference", reference: refText(prepared.payloadRef) },
+        ],
+        claimsAcceptanceMet: false,
+      };
+
+      const dispatchIdentity = (request as WorkerRequest & { readonly dispatchIdentity?: DispatchIdentity }).dispatchIdentity;
+      if (dispatchIdentity === undefined || canonicalize(dispatchIdentity, "dispatchIdentity") !== canonicalize(dispatch.identity, "dispatchIdentity")) {
+        return {
+          status: "FAILED",
+          summary: bounded(`supervised source job ${prepared.jobId} dispatch refused: durable owner/action/attempt does not match authenticated plan; host was not launched`),
+          evidence: [{ kind: "NOTE", summary: "source-job dispatch identity mismatch; no host call was made", reference: refText(prepared.planRef) }],
+          claimsAcceptanceMet: false,
+        };
+      }
+      const dispatchContext = buildDispatchContext(
+        { provider: dispatch.provider, model: dispatch.model, ...(dispatch.effort === undefined ? {} : { effort: dispatch.effort }) },
+        request,
+        { planSha256: auth.planSha256, payloadSha256: prepared.payloadRef.sha256 },
+        dispatchIdentity,
+      );
+      const admission = await (options.admit ?? DENY_ALL_DISPATCH)(dispatchContext);
+      if (!admission.ok || !isGenuineDispatchReceipt(admission.receipt, dispatchContext)) {
+        return {
+          status: "FAILED",
+          summary: bounded(`supervised source job ${prepared.jobId} dispatch refused: ${admission.ok ? "admission receipt is not genuine for this prepared dispatch" : admission.reason}; host was not launched`),
+          evidence: [{ kind: "NOTE", summary: "source-job dispatch admission refused before host launch", reference: refText(prepared.planRef) }],
+          claimsAcceptanceMet: false,
+        };
+      }
       const receipt = await host.executePrepared(prepared);
       if (!isRecord(receipt) || receipt.state !== "TERMINAL") {
         throw new ValidationError(
           `source job did not reach a resolved terminal (${isRecord(receipt) ? String(receipt.state) : "no receipt"}); host must resolve terminal/reconciliation before an outcome — no retry or synthetic terminal`,
         );
       }
-      return mapTerminal(reader, prepared, auth, receipt);
+      return mapTerminal(reader, prepared, auth, receipt, admission.receipt);
     },
   };
 }

@@ -45,6 +45,7 @@ import {
 import { renderPlannerResponse } from "../src/planning/scriptedPlannerWorkers.js";
 import type { ProcessResult, ProcessRunner } from "../src/ports/processRunner.js";
 import { cleanupTempDbs, tempDbPath } from "./support/factoryFixtures.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 import {
   PLAN_HUMAN,
   TEST_PLANNER_CONFIG,
@@ -1079,6 +1080,7 @@ function productionPlanner(result: ProcessResult): PlannerWorker {
     model: "fake-model-never-invoked",
     workspace: PLANNER_WORKSPACE,
     processRunner: runner,
+    admit: ALWAYS_ADMIT,
   });
 }
 

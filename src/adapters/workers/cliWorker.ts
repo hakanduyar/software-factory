@@ -29,6 +29,12 @@ import { buildWorkerEnvironment, redactSecrets, type EnvironmentPolicy } from ".
 import { buildWorkerPrompt } from "./promptTemplates.js";
 import type { EffortApplication, WorkerTool } from "./workerModelConfig.js";
 import type { Workspace } from "./workspace.js";
+import {
+  buildDispatchContext,
+  DENY_ALL_DISPATCH,
+  type DispatchAdmitter,
+  type DispatchIdentity,
+} from "../../supervision/modelDispatchAdmission.js";
 
 export interface CliInvocationPlan {
   readonly argv: readonly string[];
@@ -81,6 +87,13 @@ export interface CliWorkerAdapterConfig {
   readonly maxEvidenceChars?: number | null;
   readonly buildInvocation: (args: BuildInvocationArgs) => CliInvocationPlan;
   readonly interpretOutput: (processResult: ProcessResult) => CliReportedResult;
+  /**
+   * The shared dispatch-admission check (modelDispatchAdmission.ts), called
+   * immediately before the real process launch below. Omitted means
+   * `DENY_ALL_DISPATCH`: a caller that wires no trusted admission context
+   * gets every dispatch refused, never an allow-by-default shim.
+   */
+  readonly admit?: DispatchAdmitter;
 }
 
 /** Used only for the concise display summary; never for evidence channels. */
@@ -260,6 +273,39 @@ export function createCliWorker(config: CliWorkerAdapterConfig): Worker {
 
       const env = buildWorkerEnvironment(config.environmentPolicy);
 
+      // ONE SHARED ADMISSION POINT, immediately before the real process
+      // launch. A denial here means zero process calls — `config.admit`
+      // defaults to `DENY_ALL_DISPATCH` (modelDispatchAdmission.ts).
+      //
+      // The hashed content is the EXACT final bytes about to be sent to the
+      // CLI process (prompt, argv and stdin), not the pre-prompt
+      // `WorkerRequest` the previous version hashed. A receipt binds to what
+      // will actually run; a request that produced an identical
+      // `WorkerRequest` but a different prompt/argv (a template change, a
+      // different workspace root baked into argv) must not reuse a receipt
+      // minted for different bytes.
+      const dispatchContext = buildDispatchContext(
+        { provider: config.tool, model: config.model, ...(config.effort === undefined ? {} : { effort: config.effort }) },
+        request,
+        { prompt, argv: plan.argv, input: plan.input },
+        (request as WorkerRequest & { readonly dispatchIdentity?: DispatchIdentity }).dispatchIdentity,
+      );
+      const admission = await (config.admit ?? DENY_ALL_DISPATCH)(dispatchContext);
+      if (!admission.ok) {
+        return {
+          status: "FAILED",
+          summary: `[${config.tool}:${config.model}] dispatch refused before launch: ${admission.reason}`,
+          evidence: [
+            {
+              kind: "NOTE",
+              summary: `dispatch admission refused; no process was launched: ${admission.reason}`,
+              reference: `cli://${config.tool}/run/${request.runId}/admission-denied`,
+            },
+          ],
+          claimsAcceptanceMet: false,
+        };
+      }
+
       const processResult = await config.processRunner.run({
         executable: config.executable,
         argv: plan.argv,
@@ -279,7 +325,21 @@ export function createCliWorker(config: CliWorkerAdapterConfig): Worker {
       return {
         status: succeeded ? "SUCCEEDED" : "FAILED",
         summary: buildSummary(config.tool, config.model, request, processResult, safeMessage, succeeded),
-        evidence: buildEvidence(config.tool, config.model, plan.effortApplication, request, processResult, safeMessage),
+        evidence: [
+          ...buildEvidence(config.tool, config.model, plan.effortApplication, request, processResult, safeMessage),
+          {
+            kind: "NOTE",
+            // STRUCTURED (JSON), not a hand-assembled sentence: the full
+            // minted receipt — provider/model/effort, the exact
+            // requestSha256 this dispatch bound to, workItemId/runId/role,
+            // decidedAtMs, billingMode and any escalation — recorded
+            // verbatim as Factory run evidence so a reviewer or recall
+            // verifier can link acceptance to exactly this durable run
+            // without re-deriving it from prose.
+            summary: JSON.stringify(admission.receipt),
+            reference: `cli://${config.tool}/run/${request.runId}/admission-receipt`,
+          },
+        ],
         // TASK-003 explicitly defers PASS/CHANGES_REQUIRED text parsing to TASK-004;
         // free-form model text is never trusted as a claim in the meantime.
         claimsAcceptanceMet: false,

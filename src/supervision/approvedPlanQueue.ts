@@ -37,6 +37,19 @@ export async function tickApprovedPlanQueue(deps: ApprovedPlanQueueDeps, project
     if (!plan.approvedDigest || !plan.approvalId) continue;
     if (checkpoint.settled?.planId === plan.id && checkpoint.settled.version === plan.version) continue;
     if (await deps.state.verifiedPhase(plan.id) !== plan.phase) continue;
+    // NO ACTUAL MODEL DISPATCH HAPPENS IN THIS TICK: it only decides whether
+    // `deps.advancer.resume` may proceed. The real per-dispatch admission
+    // (modelDispatchAdmission.ts) happens later, at the adapter seam
+    // (cliWorker.ts/geminiApiAdapter.ts), immediately before the actual
+    // provider call that `resume` eventually causes — binding a fresh probe
+    // and the exact request bytes at THAT moment. Minting a receipt here
+    // would be unforgeable proof of nothing: there is no dispatch yet for it
+    // to describe, so a previous revision of this function minted one and
+    // immediately discarded it, and hard-coded `financial: { allowed: true }`
+    // and a `budget: { maxCalls: 1, usedCalls: 0 }` it never derived from any
+    // real per-task call budget. This function retains exactly the checks it
+    // can actually perform honestly: eligibility, the FinancialSafetyGate and
+    // plan authorization.
     const authorized: AuthorizedResource[] = [];
     for (const resource of declaredPlanResources(plan)) {
       const observed = await deps.probe(resource, plan);
@@ -48,6 +61,7 @@ export async function tickApprovedPlanQueue(deps: ApprovedPlanQueueDeps, project
     }
     const authority = checkPlanAuthorization(plan, undefined, authorized);
     if (!authority.ok) return { kind: "INELIGIBLE", planId: plan.id, detail: authority.reason };
+
     const fresh = await deps.plans.findById(plan.id);
     if (fresh?.version !== plan.version || fresh.approvedDigest !== plan.approvedDigest || fresh.phase !== plan.phase) return { kind: "CHANGED", planId: plan.id };
     const claim = { planId: plan.id, version: plan.version, digest: plan.approvedDigest };

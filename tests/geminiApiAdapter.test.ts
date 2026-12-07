@@ -12,12 +12,20 @@ import { buildWorkerPrompt } from "../src/adapters/workers/promptTemplates.js";
 import { ValidationError } from "../src/domain/errors.js";
 import { FACTORY_ROLES } from "../src/domain/role.js";
 import type { WorkerRequest } from "../src/ports/worker.js";
+import {
+  admitResourceDispatch,
+  hashRequestContext,
+  isGenuineDispatchReceipt,
+  type DispatchAdmitter,
+  type DispatchContext,
+  type DispatchAdmissionReceipt,
+} from "../src/supervision/modelDispatchAdmission.js";
 
 const MODEL = "synthetic-model-fixture";
 const KEY = `fake-runtime-${randomBytes(8).toString("hex")}`;
 
 function request(overrides: Partial<WorkerRequest> = {}): WorkerRequest {
-  return {
+  return Object.assign({
     runId: "run-1",
     workItemId: "wi-1",
     role: "ANALYST",
@@ -25,7 +33,7 @@ function request(overrides: Partial<WorkerRequest> = {}): WorkerRequest {
     instructions: "Describe the intent.",
     acceptanceCriteria: [{ id: "ac-1", workItemId: "wi-1", text: "holds", verificationHint: "npm test" }],
     ...overrides,
-  };
+  }, { dispatchIdentity: { ownerId: "owner-gemini-1", attempt: 1, actionId: "action-gemini-1" } }, overrides);
 }
 
 function okBody(extra: Record<string, unknown> = {}, parts: unknown[] = [{ text: "hello" }], finishReason: unknown = "STOP"): string {
@@ -35,11 +43,26 @@ function okBody(extra: Record<string, unknown> = {}, parts: unknown[] = [{ text:
 interface Harness {
   calls: GeminiApiHttpRequest[];
   credentialCalls: number;
+  receipts: DispatchAdmissionReceipt[];
   worker: ReturnType<typeof createGeminiApiWorker>;
 }
 
-function harness(respond: (r: GeminiApiHttpRequest) => Promise<GeminiApiHttpResponse> | GeminiApiHttpResponse, getCredential?: () => string | Promise<string>, model = MODEL): Harness {
-  const h = { calls: [] as GeminiApiHttpRequest[], credentialCalls: 0 } as Harness;
+function harness(respond: (r: GeminiApiHttpRequest) => Promise<GeminiApiHttpResponse> | GeminiApiHttpResponse, getCredential?: () => string | Promise<string>, model = MODEL, admit?: DispatchAdmitter): Harness {
+  const h = { calls: [] as GeminiApiHttpRequest[], credentialCalls: 0, receipts: [] as DispatchAdmissionReceipt[] } as Harness;
+  const trustedAdmit: DispatchAdmitter = async (context) => {
+    const result = admit === undefined
+      ? admitResourceDispatch({
+          context,
+          eligibility: { state: "AVAILABLE", observedAtMs: 0, billingMode: "INCLUDED_SUBSCRIPTION" },
+          financial: { allowed: true },
+          budget: { maxCalls: 1, usedCalls: 0 },
+          nowMs: 0,
+          maxEligibilityAgeMs: 5_000,
+        })
+      : await admit(context);
+    if (result.ok) h.receipts.push(result.receipt);
+    return result;
+  };
   h.worker = createGeminiApiWorker({
     model,
     getCredential: () => {
@@ -50,6 +73,7 @@ function harness(respond: (r: GeminiApiHttpRequest) => Promise<GeminiApiHttpResp
       h.calls.push(r);
       return respond(r);
     },
+    admit: trustedAdmit,
   });
   return h;
 }
@@ -140,6 +164,14 @@ describe("request shape", () => {
         baseUrl: "https://evil.example/",
         proxy: "http://evil.example",
         tools: [{}],
+        admit: async (context: DispatchContext) => admitResourceDispatch({
+          context,
+          eligibility: { state: "AVAILABLE", observedAtMs: 0, billingMode: "INCLUDED_SUBSCRIPTION" },
+          financial: { allowed: true },
+          budget: { maxCalls: 1, usedCalls: 0 },
+          nowMs: 0,
+          maxEligibilityAgeMs: 5_000,
+        }),
       } as never);
       const out = await worker.execute(request());
       assert.equal(calls[0]!.headers["x-goog-api-key"], KEY);
@@ -154,6 +186,47 @@ describe("request shape", () => {
 });
 
 describe("zero-call refusals", () => {
+  it("refuses missing or invalid durable dispatch identity before credential or HTTP", async () => {
+    for (const identity of [undefined, { ownerId: "", attempt: 1, actionId: "a" }, { ownerId: "o", attempt: 0, actionId: "a" }]) {
+      const h = harness(() => ok(okBody()));
+      const req = Object.assign(request(), { dispatchIdentity: identity });
+      const out = await h.worker.execute(req);
+      assert.equal(out.status, "FAILED");
+      assert.equal(h.credentialCalls, 0);
+      assert.equal(h.calls.length, 0);
+      assert.match(out.summary, /durable owner\/action\/positive-attempt identity/);
+    }
+  });
+
+  it("does not read credentials when dispatch admission denies", async () => {
+    const h = harness(() => ok(okBody()), undefined, MODEL, async () => ({ ok: false, reason: "quota proof unavailable" }));
+    const out = await h.worker.execute(request());
+    assert.equal(out.status, "FAILED");
+    assert.equal(h.credentialCalls, 0);
+    assert.equal(h.calls.length, 0);
+    assert.match(out.summary, /quota proof unavailable/);
+  });
+
+  it("rejects a structurally copied success receipt before credential or HTTP", async () => {
+    const fakeAdmit: DispatchAdmitter = async (context) => {
+      const minted = admitResourceDispatch({
+        context,
+        eligibility: { state: "AVAILABLE", observedAtMs: 0, billingMode: "INCLUDED_SUBSCRIPTION" },
+        financial: { allowed: true },
+        budget: { maxCalls: 1, usedCalls: 0 },
+        nowMs: 0,
+        maxEligibilityAgeMs: 5_000,
+      });
+      return minted.ok ? { ok: true, receipt: { ...minted.receipt } } : minted;
+    };
+    const h = harness(() => ok(okBody()), undefined, MODEL, fakeAdmit);
+    const out = await h.worker.execute(request());
+    assert.equal(out.status, "FAILED");
+    assert.equal(h.credentialCalls, 0);
+    assert.equal(h.calls.length, 0);
+    assert.match(out.summary, /non-genuine receipt/);
+  });
+
   for (const role of FACTORY_ROLES.filter((r) => r !== "ANALYST")) {
     it(`rejects ${role} before credential or HTTP`, async () => {
       const h = harness(() => ok(okBody()));
@@ -183,6 +256,47 @@ describe("zero-call refusals", () => {
 });
 
 describe("response interpretation", () => {
+  it("hashes the exact sent JSON envelope and records the genuine dispatch receipt", async () => {
+    let seen: DispatchContext | undefined;
+    let minted: object | undefined;
+    const h = harness(() => ok(okBody()), undefined, MODEL, async (context) => {
+      seen = context;
+      const result = admitResourceDispatch({
+        context,
+        eligibility: { state: "AVAILABLE", observedAtMs: 0, billingMode: "INCLUDED_SUBSCRIPTION" },
+        financial: { allowed: true },
+        budget: { maxCalls: 1, usedCalls: 0 },
+        nowMs: 0,
+        maxEligibilityAgeMs: 5_000,
+      });
+      if (result.ok) minted = result.receipt;
+      return result;
+    });
+    const out = await h.worker.execute(request());
+    assert.equal(out.status, "SUCCEEDED");
+    assert.ok(seen);
+    assert.equal(seen.requestSha256, hashRequestContext(h.calls[0]!.body));
+    assert.ok(minted && isGenuineDispatchReceipt(minted, seen));
+    assert.ok(out.evidence[0]!.summary.includes(JSON.stringify(minted)));
+  });
+
+  it("retains the genuine receipt in every failure outcome after admission", async () => {
+    const cases: Array<[string, (r: GeminiApiHttpRequest) => Promise<GeminiApiHttpResponse> | GeminiApiHttpResponse]> = [
+      ["transport throw", () => { throw new Error("offline"); }],
+      ["malformed response", () => null as never],
+      ["HTTP failure", () => ({ status: 429, bodyText: "{}" })],
+      ["malformed JSON", () => ({ status: 200, bodyText: "{" })],
+    ];
+    for (const [label, respond] of cases) {
+      const h = harness(respond);
+      const out = await h.worker.execute(request());
+      assert.equal(out.status, "FAILED", label);
+      assert.equal(h.receipts.length, 1, label);
+      assert.deepEqual(usageMeta(out).dispatchReceipt, h.receipts[0], label);
+      assert.ok(out.evidence[0]!.summary.includes(JSON.stringify(h.receipts[0])), label);
+    }
+  });
+
   it("succeeds on STOP and concatenates ordered text parts; acceptance never claimed", async () => {
     const h = harness(() => ok(okBody({}, [{ text: "one " }, { text: "two " }, { text: "three" }])));
     const out = await h.worker.execute(request());

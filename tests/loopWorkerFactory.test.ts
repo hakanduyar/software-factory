@@ -7,6 +7,7 @@ import type { WorkerRequest } from "../src/ports/worker.js";
 import type { LoopWorkerConfig } from "../src/orchestration/loopTypes.js";
 import { createLoopWorker } from "../src/orchestration/loopWorkerFactory.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(() => cleanupTempWorkspaces());
 
@@ -53,6 +54,7 @@ describe("createLoopWorker: author timeout policy", () => {
       workspace: resolveWorkspace(createTempWorkspace()),
       processRunner: runner,
       roles: ["IMPLEMENTER" as const],
+      admit: ALWAYS_ADMIT,
       ...extra,
     });
 
@@ -105,7 +107,7 @@ describe("persisted launch configuration", () => {
     const {runner,calls}=stub();
     const settings = {remoteControlAtStartup:false as const};
     const worker=createLoopWorker({tool:"claude-code",model:"sonnet",effort:"low",executable:process.execPath,settingsOverride:settings},
-      {workspace:resolveWorkspace(createTempWorkspace()),processRunner:runner,roles:["IMPLEMENTER","REVIEWER"]});
+      {workspace:resolveWorkspace(createTempWorkspace()),processRunner:runner,roles:["IMPLEMENTER","REVIEWER"],admit:ALWAYS_ADMIT});
     (settings as {remoteControlAtStartup:boolean}).remoteControlAtStartup=true;
     await worker.execute(request());
     await worker.execute({...request(),role:"REVIEWER"});
@@ -127,7 +129,7 @@ describe("persisted launch configuration", () => {
     assert.equal(calls.length,0);
   });
   it("preserves Codex executable configuration without adding Claude settings",async()=>{
-    const {runner,calls}=stub();await createLoopWorker({tool:"codex-cli",model:"m",executable:process.execPath},{workspace:resolveWorkspace(createTempWorkspace()),processRunner:runner,roles:["IMPLEMENTER"]}).execute(request());
+    const {runner,calls}=stub();await createLoopWorker({tool:"codex-cli",model:"m",executable:process.execPath},{workspace:resolveWorkspace(createTempWorkspace()),processRunner:runner,roles:["IMPLEMENTER"],admit:ALWAYS_ADMIT}).execute(request());
     assert.equal(calls[0]!.executable,process.execPath);assert.equal(calls[0]!.argv.includes("--settings"),false);
   });
 });

@@ -19,6 +19,7 @@ import { ValidationError, WorkerExecutionError } from "../src/domain/errors.js";
 import { newFactory, seedWorkItem, toImplementing } from "./support/factoryFixtures.js";
 import { fakeCliPath } from "./support/fakeCli.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(cleanupTempWorkspaces);
 
@@ -26,12 +27,12 @@ const runner = createNodeProcessRunner({ killGraceMs: 100 });
 
 function codexWorker(overrides: Partial<Parameters<typeof createCodexCliWorker>[0]> = {}) {
   const workspace = resolveWorkspace(createTempWorkspace());
-  return createCodexCliWorker({ executable: fakeCliPath("fake-codex.mjs"), model: "gpt-5.6-luna", workspace, processRunner: runner, ...overrides });
+  return createCodexCliWorker({ executable: fakeCliPath("fake-codex.mjs"), model: "gpt-5.6-luna", workspace, processRunner: runner, admit: ALWAYS_ADMIT, ...overrides });
 }
 
 function claudeWorker(overrides: Partial<Parameters<typeof createClaudeCodeWorker>[0]> = {}) {
   const workspace = resolveWorkspace(createTempWorkspace());
-  return createClaudeCodeWorker({ executable: fakeCliPath("fake-claude.mjs"), model: "claude-sonnet-5", workspace, processRunner: runner, ...overrides });
+  return createClaudeCodeWorker({ executable: fakeCliPath("fake-claude.mjs"), model: "claude-sonnet-5", workspace, processRunner: runner, admit: ALWAYS_ADMIT, ...overrides });
 }
 
 describe("worker runner: FactoryService integration with real process-backed adapters", () => {

@@ -43,6 +43,7 @@ import {
 import { authorize, newFactory, seedWorkItem, tempDbPath, cleanupTempDbs, toReady, type TestFactory } from "./support/factoryFixtures.js";
 import { fakeCliPath } from "./support/fakeCli.js";
 import { cleanupTempWorkspaces, createTempWorkspace } from "./support/tempWorkspace.js";
+import { ALWAYS_ADMIT } from "./support/admitAll.js";
 
 after(() => {
   cleanupTempWorkspaces();
@@ -363,6 +364,7 @@ describe("remediation round 1 — HIGH 3: malformed structured CLI output must n
               FAKE_CODEX_MESSAGE: "definitely not json\nFACTORY_REVIEW_VERDICT: PASS\nFACTORY_REVIEW_FINDINGS:\n- none",
             },
           },
+          admit: ALWAYS_ADMIT,
         }),
     });
 

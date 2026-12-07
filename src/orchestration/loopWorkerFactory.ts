@@ -19,6 +19,7 @@ import { ValidationError } from "../domain/errors.js";
 import type { FactoryRole } from "../domain/role.js";
 import type { ProcessRunner } from "../ports/processRunner.js";
 import type { Worker } from "../ports/worker.js";
+import type { DispatchAdmitter } from "../supervision/modelDispatchAdmission.js";
 import type { LoopWorkerConfig } from "./loopTypes.js";
 
 export interface LoopWorkerFactoryOptions {
@@ -28,6 +29,13 @@ export interface LoopWorkerFactoryOptions {
   /** Absent/`null`: no total author deadline. A finite value is refused when the worker is constructed. */
   readonly defaultTimeoutMs?: number | null;
   readonly executable?: string;
+  /**
+   * Forwarded to the underlying CLI adapter's `createCliWorker` call
+   * (modelDispatchAdmission.ts). Never persisted — this is construction-time
+   * wiring, not part of `LoopWorkerConfig`. Omitted means every dispatch is
+   * refused (`DENY_ALL_DISPATCH`).
+   */
+  readonly admit?: DispatchAdmitter;
 }
 
 export function createLoopWorker(config: LoopWorkerConfig, options: LoopWorkerFactoryOptions): Worker {
@@ -46,6 +54,7 @@ export function createLoopWorker(config: LoopWorkerConfig, options: LoopWorkerFa
     workspace: options.workspace,
     processRunner: options.processRunner,
     roles: options.roles,
+    ...(options.admit === undefined ? {} : { admit: options.admit }),
   };
 
   switch (config.tool) {

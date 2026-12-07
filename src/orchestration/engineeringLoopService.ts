@@ -88,6 +88,7 @@ import type { FactoryService } from "../app/factoryService.js";
 import type { Clock } from "../ports/clock.js";
 import type { ProcessRunner } from "../ports/processRunner.js";
 import type { RecalledNoteReference, Worker, WorkerOutcome, WorkerRequest } from "../ports/worker.js";
+import { DENY_ALL_DISPATCH, type DispatchAdmitter, type DispatchBudget } from "../supervision/modelDispatchAdmission.js";
 
 export interface StartLoopInput {
   readonly workItemId: WorkItemId;
@@ -130,6 +131,20 @@ export interface EngineeringLoopServiceDeps {
    */
   readonly createImplementerWorker?: LoopWorkerFactory;
   readonly createReviewerWorker?: LoopWorkerFactory;
+  /**
+   * Builds the shared dispatch-admission check (modelDispatchAdmission.ts)
+   * forwarded into every IMPLEMENTER/REVIEWER worker this service
+   * constructs, which call it immediately before their real process launch.
+   *
+   * A FUNCTION OF THE CALL BUDGET, not a bare `DispatchAdmitter`: this
+   * service binds a fresh `DispatchBudget` from durable model-action claims
+   * immediately before each dispatch. Deterministic VERIFY claims are
+   * excluded. Omitted means every launch is refused
+   * (`() => DENY_ALL_DISPATCH`) until the composition root wires a real
+   * admitter built from fresh resource eligibility and the
+   * FinancialSafetyGate verdict (productionDispatchAdmitter.ts).
+   */
+  readonly admitDispatch?: (budget: DispatchBudget) => DispatchAdmitter;
 }
 
 /** The evidence channel that carried a structured, contract-satisfying tool answer (see cliWorker.ts). */
@@ -177,6 +192,29 @@ function withSlotClaim(iteration: LoopIterationRecord, slot: WorkerSlot, claim: 
   }
 }
 
+/** Build a live model-call budget from durable model claims, excluding VERIFY. */
+export function modelDispatchBudgetForClaim(
+  loop: Pick<EngineeringLoop, "budget" | "iterations">,
+  identity: { readonly ownerId: string; readonly attempt: number; readonly actionId: string },
+): { readonly ok: true; readonly budget: DispatchBudget } | { readonly ok: false; readonly reason: string } {
+  let usedCalls = 0;
+  let currentClaim = false;
+  for (const iteration of loop.iterations) {
+    for (const claim of [iteration.implementClaim, iteration.reviewClaim]) {
+      if (claim === undefined) continue;
+      usedCalls += claim.attempt;
+      if (claim.actionId === identity.actionId && claim.ownerToken === identity.ownerId && claim.attempt === identity.attempt) {
+        currentClaim = true;
+      }
+    }
+  }
+  if (!currentClaim) return { ok: false, reason: "dispatch owner/attempt does not match a current durable model action claim" };
+  return {
+    ok: true,
+    budget: { maxCalls: loop.budget.maxIterations * 2, usedCalls: Math.max(0, usedCalls - 1) },
+  };
+}
+
 function replaceLast<T>(items: readonly T[], value: T): readonly T[] {
   return [...items.slice(0, -1), value];
 }
@@ -208,6 +246,7 @@ export class EngineeringLoopService {
   private readonly orchestratorActor: Actor;
   private readonly createImplementerWorker: LoopWorkerFactory;
   private readonly createReviewerWorker: LoopWorkerFactory;
+  private readonly admitDispatch: (budget: DispatchBudget) => DispatchAdmitter;
 
   constructor(deps: EngineeringLoopServiceDeps) {
     this.factory = deps.factory;
@@ -219,6 +258,7 @@ export class EngineeringLoopService {
     this.orchestratorActor = agent("agent:engineering-loop", "Engineering Loop Orchestrator");
     this.createImplementerWorker = deps.createImplementerWorker ?? createLoopWorker;
     this.createReviewerWorker = deps.createReviewerWorker ?? createLoopWorker;
+    this.admitDispatch = deps.admitDispatch ?? (() => DENY_ALL_DISPATCH);
   }
 
   // =====================================================================
@@ -396,17 +436,30 @@ export class EngineeringLoopService {
       }
 
       const workspace = resolveWorkspace(loop.workspaceRoot);
+      // Re-read the durable claims at EVERY actual dispatch. Model actions are
+      // IMPLEMENT and REVIEW; deterministic VERIFY claims never consume model
+      // budget. The current action attempt is a reserved claim, so remove only
+      // that exact attempt from usedCalls before checking its admission.
+      const admit: DispatchAdmitter = async (context) => {
+        const fresh = await this.loops.findById(loopId);
+        if (fresh === undefined) return { ok: false, reason: "loop disappeared before model dispatch admission" };
+        const budget = modelDispatchBudgetForClaim(fresh, context);
+        if (!budget.ok) return budget;
+        return this.admitDispatch(budget.budget)(context);
+      };
       const ctx: StepContext = {
         workspace,
         implementerWorker: this.createImplementerWorker(loop.implementer, {
           workspace,
           processRunner: this.processRunner,
           roles: ["IMPLEMENTER"],
+          admit,
         }),
         reviewerWorker: this.createReviewerWorker(loop.reviewer, {
           workspace,
           processRunner: this.processRunner,
           roles: ["REVIEWER"],
+          admit,
         }),
         ownerToken,
       };
@@ -1174,7 +1227,10 @@ export class EngineeringLoopService {
         ) {
           return abort(request, "action ownership was lost to another process");
         }
-        return inner.execute(request);
+        return inner.execute({
+          ...request,
+          dispatchIdentity: { ownerId: claim.ownerToken, attempt: claim.attempt, actionId: claim.actionId },
+        } as WorkerRequest);
       },
     };
   }
